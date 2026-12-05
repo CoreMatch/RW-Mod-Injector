@@ -194,7 +194,7 @@ Injector 是 agent，"第一个 mod 怎么装"退化为"agent 怎么首次挂上
 | `GET /v1/rooms/{code}/mods` | 清单 JSON：`{mods:[{name,file,sha256,size}], sig:null, sigAlg:null}` |
 | `GET /v1/rooms/{code}/mods/{file}` | 模组文件字节（流式，`file` 必须命中清单，否则 404） |
 
-- **契约先行（硬约束）**：两端点先在 HA-Contract 的 Cascade-Backend-v1
+- **契约先行（硬约束）**：两端点先在 MC-Contract 的 Cascade-Backend-v1
   登记、升版本、跑 drift 通过，再动 Avalon 代码。
 - 权限边界：这两端点面向玩家、只读、不回显任何敏感字段（清单与 `/rooms`
   房间列表同公开级别）；控制面现有信任档位（Cascade 面向）不变，
@@ -337,13 +337,13 @@ store → 解压物化 → 离房 → 主菜态重载 → 重连 → `/goto` →
 - 另一路正在给 Avalon 落**插件 v2**，会动 `internal/plugin` 与相关文档/契约。
   本设计对 Avalon 的改动（§5 清单端点）**只落在 `internal/plugin` 以外**
   （`internal/net/gateway` + 新增清单产生代码），且动手前列改动点报一声。
-- HA-Contract 两路都会碰（插件契约 vs Cascade-Backend-v1 契约），
+- MC-Contract 两路都会碰（插件契约 vs Cascade-Backend-v1 契约），
   各自改各自的契约文件，分支作业、避免同分支互踩。
 - Cascade 当前只有本路在动，可按需改；本仓（RW-Mod-Injector）自由。
 
 ## 13. 工作拆分（Phase 2 顺序）
 
-1. **HA-Contract**：Cascade-Backend-v1 登记两端点 → 升版本 → drift 通过。
+1. **MC-Contract**：Cascade-Backend-v1 登记两端点 → 升版本 → drift 通过。
 2. **Avalon**：清单产生（枚举 `/data/mods` + SHA-256 + 目录打 zip + 缓存）
    + 控制面两端点 + 测试；build/vet/test -race 全绿后按规范合并。
 3. **Injector**（本仓）：Java 8 agent jar——配置、清单 HTTP 客户端、

@@ -3,7 +3,7 @@
 # 真实构建 (injector/build.sh) 以官方客户端 game-lib.jar 为编译期符号来源;
 # 该字节码闭源、不入库、不分发 —— CI 用 ci/stubs/ 的最小签名桩代替
 # (仅编译期, 不进产物). 与生态做法对齐 (Avalon/Cascade 的 go.yml 同款
-# "构建 + 测试" 最小形态; 锚点检查用 HA-Contract 的权威脚本).
+# "构建 + 测试" 最小形态; 锚点检查用 MC-Contract 的权威脚本).
 name: CI
 
 on:
@@ -53,10 +53,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Fetch anchor checker from HA-Contract main
+      - name: Fetch anchor checker from MC-Contract main
         run: |
           curl -fL --retry 3 -o check-knowledge-anchors.sh \
-            https://raw.githubusercontent.com/CoreMatch/HA-Contract/main/scripts/check-knowledge-anchors.sh
+            https://raw.githubusercontent.com/CoreMatch/MC-Contract/main/scripts/check-knowledge-anchors.sh
           # 防假绿: 拉取失败 curl -f 已非零; 再验非空且内容确实是锚点脚本
           # (而不是 404 错误页/重定向页), 否则后面的"检查通过"是假绿.
           test -s check-knowledge-anchors.sh || { echo "anchor script is empty"; exit 1; }
@@ -64,6 +64,6 @@ jobs:
             || { echo "anchor script content unexpected (error page?)"; exit 1; }
 
       - name: Check this repository's knowledge anchors
-        # 单仓 CI 没有兄弟检出, 跨仓绝对路径锚点按 HA-Contract 工作流的
+        # 单仓 CI 没有兄弟检出, 跨仓绝对路径锚点按 MC-Contract 工作流的
         # 同款环境变量豁免 (全工作区检出时不豁免).
         run: ANCHOR_ALLOW_MISSING_ABS_PATHS=1 bash check-knowledge-anchors.sh
