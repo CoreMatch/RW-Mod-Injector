@@ -1,3 +1,4 @@
+# The JAR targets the JVM and is shared by all supported operating systems and architectures.
 # RW-Mod-Injector CI: 构建 (引擎符号桩编译) + 自测试 + knowledge 锚点漂移检查.
 #
 # 真实构建 (injector/build.sh) 以官方客户端 game-lib.jar 为编译期符号来源;
@@ -11,6 +12,8 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+
+  workflow_dispatch:
 
 jobs:
   build-test:
@@ -46,6 +49,13 @@ jobs:
             injector/src/test/java/com/corematch/rwmodinjector/SelfTest.java
           java -cp "injector/build/ci-classes:injector/build/ci-test-classes" \
             com.corematch.rwmodinjector.SelfTest
+
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rw-mod-injector
+          path: injector/build/ci-rw-mod-injector.jar
+          if-no-files-found: error
 
   knowledge-anchors:
     runs-on: ubuntu-latest
