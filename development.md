@@ -41,9 +41,9 @@ ci/build-ci.sh              CI 构建（stub 编译，不依赖 game-lib.jar）
 # 产物：injector/build/rw-mod-injector.jar（Premain/Agent 双入口）
 ```
 
-- CI 构建：`ci/build-ci.sh`（用 `ci/stubs` 替代 game-lib 符号）。
+- CI 构建使用 `bash ci/build-ci.sh "$ASM_JAR"`。将 `ASM_JAR` 设为 ASM 9.7 JAR，脚本使用 `ci/stubs` 提供编译期符号，输出 `injector/build/ci-rw-mod-injector.jar`。
 - 失败分类自测试：`injector/src/test/java/com/corematch/rwmodinjector/SelfTest.java::failureClassification`。
-- 真环境回归：`bash scripts/regress-e2e.sh`，见 [README](./README.md) 的「真环境回归」节与[脚本](scripts/regress-e2e.sh)头注。
+- 真环境回归：`bash scripts/regress-e2e.sh`，前置环境与真实客户端操作范围见[回归脚本的头注](scripts/regress-e2e.sh)。
 
 ## 注入链路与线程模型
 
