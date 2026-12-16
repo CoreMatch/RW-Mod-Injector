@@ -353,8 +353,8 @@ public final class NativeLobbyJoin {
             LaunchChannel.requireHost(host);
             String port = target.substring(colon + 1, slash < 0 ? target.length() : slash);
             String selector = slash < 0 ? null : target.substring(slash + 1);
-            if (!port.matches("[1-9][0-9]{0,4}") ||
-                    (selector != null && !selector.matches("~hosted~[A-Z2-7]{26}"))) {
+            if (!port.matches("[1-9][0-9]{0,4}") || (selector != null
+                    && !selector.matches("~hosted~[A-Z2-7]{26}|~goto~[A-Za-z0-9_-]{1,128}"))) {
                 throw new IOException("invalid Arena transfer");
             }
             int destinationPort = Integer.parseInt(port);

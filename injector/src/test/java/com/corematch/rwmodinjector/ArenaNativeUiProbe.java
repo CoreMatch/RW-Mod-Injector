@@ -272,7 +272,18 @@ public final class ArenaNativeUiProbe {
         Field joining = networkClass.getDeclaredField("bF");
         joining.setAccessible(true);
         check(joining.get(network) == null, "foreign packet started a reconnect worker");
-        handle.invoke(network, redirect(network, packetClass, trustedSocket, "lobby.example.invalid:5124"));
+        String selector = "~goto~MjAyNi0xMi0xNlQxNToyMzoxMlo"
+                + "gUUEwMg";
+        String endpoint = "lobby.example.invalid:5124";
+        check(selector.equals(NativeLobbyJoin.TransferTarget.parse(endpoint + "/" + selector).selector),
+                "exact room selector changed");
+        try {
+            NativeLobbyJoin.TransferTarget.parse(endpoint + "/" + selector + "/extra");
+            throw new AssertionError("transfer accepted a second path segment");
+        } catch (IOException expected) {
+            // The selector is native route metadata, never a free-form path.
+        }
+        handle.invoke(network, redirect(network, packetClass, trustedSocket, endpoint + "/" + selector));
         ui.addRunnableToQueue(() -> afterReconnect(ui));
     }
 
