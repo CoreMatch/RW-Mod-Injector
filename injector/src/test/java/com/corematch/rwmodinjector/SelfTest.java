@@ -4,9 +4,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * CI 自测试 (零依赖, 纯逻辑面): JSON 通道 / 清单解析 / 失败文案分类.
@@ -21,6 +24,7 @@ public final class SelfTest {
     public static void main(String[] args) {
         jsonBasics();
         launchChannelFrames();
+        launchChannelClient();
         manifestParse();
         failureClassification();
         if (failures > 0) {
@@ -164,6 +168,102 @@ public final class SelfTest {
             check(false, "LaunchChannel rejects malformed Unicode");
         } catch (IOException expected) {
             check(true, "LaunchChannel rejects malformed Unicode");
+        }
+    }
+
+    private static void launchChannelClient() {
+        ServerSocket server = null;
+        LaunchChannelClient client = null;
+        AtomicReference<Throwable> serverFailure = new AtomicReference<Throwable>();
+        AtomicReference<Boolean> authenticated = new AtomicReference<Boolean>(false);
+        AtomicReference<Boolean> receivedRequest = new AtomicReference<Boolean>(false);
+        try {
+            server = new ServerSocket(0, 1,
+                    java.net.InetAddress.getByAddress(new byte[] {127, 0, 0, 1}));
+            server.setSoTimeout(5000);
+            String launchId = opaqueID();
+            String secret = java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(new byte[32]);
+            Map<String, Object> bootstrapFrame = channelFrame("bootstrap");
+            bootstrapFrame.put("port", Long.valueOf(server.getLocalPort()));
+            bootstrapFrame.put("launch_id", launchId);
+            bootstrapFrame.put("secret", secret);
+            ByteArrayOutputStream bootstrapBytes = new ByteArrayOutputStream();
+            LaunchChannel.writeFrame(bootstrapBytes, bootstrapFrame);
+            LaunchChannel.Bootstrap bootstrap = LaunchChannel.readBootstrap(
+                    new ByteArrayInputStream(bootstrapBytes.toByteArray()));
+
+            ServerSocket desktop = server;
+            Thread peer = new Thread(() -> {
+                try (Socket socket = desktop.accept()) {
+                    socket.setSoTimeout(5000);
+                    Map<String, Object> auth = LaunchChannel.readFrame(socket.getInputStream());
+                    authenticated.set("launch.authenticate".equals(auth.get("type"))
+                                    && launchId.equals(auth.get("launch_id"))
+                                    && secret.equals(auth.get("secret")));
+                    LaunchChannel.writeFrame(socket.getOutputStream(), channelFrame("launch.ready"));
+                    Map<String, Object> request = LaunchChannel.readFrame(socket.getInputStream());
+                    receivedRequest.set("lobbies.read".equals(request.get("type")));
+                    Map<String, Object> response = channelFrame("lobbies.result");
+                    response.put("request_id", request.get("request_id"));
+                    LaunchChannel.writeFrame(socket.getOutputStream(), response);
+                    Map<String, Object> next = LaunchChannel.readFrame(socket.getInputStream());
+                    if (request.get("request_id").equals(next.get("request_id"))) {
+                        throw new IOException("request ID was reused");
+                    }
+                    LaunchChannel.writeFrame(socket.getOutputStream(), response);
+                    if (socket.getInputStream().read() != -1) {
+                        throw new IOException("channel stayed open after mismatched response");
+                    }
+                } catch (Throwable e) {
+                    serverFailure.set(e);
+                }
+            }, "launch-channel-self-test");
+            peer.start();
+
+            try {
+                LaunchChannelClient.connect(bootstrap, () -> {
+                    throw new IOException("native hook unavailable");
+                });
+                check(false, "LaunchChannelClient refuses authentication before hook readiness");
+            } catch (IOException expected) {
+                check(true, "LaunchChannelClient refuses authentication before hook readiness");
+            }
+            final boolean[] hooksVerified = {false};
+            client = LaunchChannelClient.connect(bootstrap, () -> hooksVerified[0] = true);
+            check(hooksVerified[0], "LaunchChannelClient checks hook readiness before connect");
+            Map<String, Object> response = client.request(channelFrame("lobbies.read"));
+            check("lobbies.result".equals(response.get("type")),
+                    "LaunchChannelClient accepts typed desktop responses");
+            try {
+                client.request(channelFrame("lobbies.read"));
+                check(false, "LaunchChannelClient rejects stale response IDs");
+            } catch (IOException expected) {
+                check("unexpected launch channel response".equals(expected.getMessage()),
+                        "LaunchChannelClient rejects stale response IDs");
+            }
+            peer.join(5000);
+            check(!peer.isAlive(), "LaunchChannelClient self-test peer completes");
+            check(Boolean.TRUE.equals(authenticated.get()), "LaunchChannelClient authenticates its launch");
+            check(Boolean.TRUE.equals(receivedRequest.get()), "LaunchChannelClient sends typed requests");
+            check(serverFailure.get() == null, "LaunchChannelClient desktop peer: " + serverFailure.get());
+        } catch (Throwable e) {
+            check(false, "LaunchChannelClient round trip: " + e);
+        } finally {
+            if (client != null) {
+                try {
+                    client.close();
+                } catch (IOException ignored) {
+                    // Test cleanup only.
+                }
+            }
+            if (server != null) {
+                try {
+                    server.close();
+                } catch (IOException ignored) {
+                    // Test cleanup only.
+                }
+            }
         }
     }
 

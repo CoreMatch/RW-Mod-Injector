@@ -50,7 +50,8 @@ public final class LaunchChannel {
             frame = Json.asObject(Json.parse(text));
             validateEnvelope(frame);
         } catch (IllegalArgumentException e) {
-            throw new IOException("invalid launch channel JSON frame", e);
+            // Parser errors can contain input from the bootstrap, including the secret.
+            throw new IOException("invalid launch channel JSON frame");
         }
         if (length > MAX_FRAME_BYTES && !"lobbies.result".equals(frame.get("type"))) {
             throw new IOException("launch channel frame exceeds limit");
@@ -86,6 +87,29 @@ public final class LaunchChannel {
         output.write(length & 0xff);
         output.write(payload);
         output.flush();
+    }
+
+    public static Bootstrap readBootstrap(InputStream input) throws IOException {
+        Map<String, Object> frame = readFrame(input);
+        if (!"bootstrap".equals(frame.get("type"))) {
+            throw new IOException("expected launch bootstrap frame");
+        }
+        return new Bootstrap(
+                ((Long) frame.get("port")).intValue(),
+                (String) frame.get("launch_id"),
+                (String) frame.get("secret"));
+    }
+
+    public static final class Bootstrap {
+        final int port;
+        final String launchId;
+        final String secret;
+
+        private Bootstrap(int port, String launchId, String secret) {
+            this.port = port;
+            this.launchId = launchId;
+            this.secret = secret;
+        }
     }
 
     private static void validateEnvelope(Map<String, Object> frame) throws IOException {
