@@ -5,19 +5,25 @@ import com.ElementDocument;
 import com.corrodinggames.librocket.scripts.Root;
 import com.corrodinggames.librocket.scripts.ScriptEngine;
 import com.corrodinggames.rts.gameFramework.l;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLSocketFactory;
 
 /** Test-only agent; it is not included in the shipped injector. */
 public final class ArenaNativeUiProbe {
     private static final AtomicInteger requests = new AtomicInteger();
     private static final AtomicInteger connections = new AtomicInteger();
+    private static final AtomicInteger transfers = new AtomicInteger();
+    private static Socket trustedSocket;
     private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
             + "\"host\":\"lobby.example.invalid\",\"port\":5123,\"players\":3,"
             + "\"capacity\":10,\"game_version\":176}";
@@ -27,11 +33,22 @@ public final class ArenaNativeUiProbe {
 
     public static void premain(String args, Instrumentation instrumentation) {
         try {
-            NativeLobbyJoin.install(instrumentation, (snapshot, row) -> {
-                check(snapshot.rows.contains(row) && row.id.equals("mca-a") && row.port == 5123,
-                        "native connector lost the confirmed row");
-                check(connections.incrementAndGet() == 1, "confirmed row connected twice");
-                throw new IOException("fixture failure");
+            NativeLobbyJoin.install(instrumentation, new NativeLobbyJoin.Connector() {
+                @Override
+                public Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException {
+                    check(snapshot.rows.contains(row) && row.id.equals("mca-a") && row.port == 5123,
+                            "native connector lost the confirmed row");
+                    check(connections.incrementAndGet() == 1, "confirmed row connected twice");
+                    throw new IOException("fixture failure");
+                }
+
+                @Override
+                public Socket transfer(Socket source, String host, int port) throws IOException {
+                    check(source == trustedSocket && host.equals("lobby.example.invalid") && port == 5124,
+                            "native transfer lost socket or target");
+                    check(transfers.incrementAndGet() == 1, "native transfer was dispatched twice");
+                    throw new IOException("fixture transfer failure");
+                }
             });
             NativeLobbyRefresh.install(instrumentation, ArenaNativeUiProbe::loadFixture);
         } catch (Exception e) {
@@ -116,10 +133,61 @@ public final class ArenaNativeUiProbe {
                 ElementDocument alert = root.getAlertOrPopup();
                 check(alert != null && alert.getInnerRML().contains("Arena lobbies unavailable"),
                         "LAN rows hid the directory error");
-                Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
-                System.out.println("PASS: native Arena publication, stock LAN order, Join, and failure refresh");
-                System.exit(0);
+                root.closePopup();
+                probeReconnect(ui);
             }
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    private static void probeReconnect(ScriptEngine ui) throws Exception {
+        Object network = l.class.getField("bX").get(l.B());
+        Class<?> networkClass = network.getClass();
+        Class<?> packetClass = Class.forName("com.corrodinggames.rts.gameFramework.j.au");
+        java.lang.reflect.Method handle = networkClass.getMethod("c", packetClass);
+        trustedSocket = SSLSocketFactory.getDefault().createSocket();
+        networkClass.getField("bv").set(network, trustedSocket);
+        try (Socket foreign = new Socket()) {
+            handle.invoke(network, redirect(network, packetClass, foreign, "foreign.example.invalid:5124"));
+        }
+        Field joining = networkClass.getDeclaredField("bF");
+        joining.setAccessible(true);
+        check(joining.get(network) == null, "foreign packet started a reconnect worker");
+        handle.invoke(network, redirect(network, packetClass, trustedSocket, "lobby.example.invalid:5124"));
+        ui.addRunnableToQueue(() -> afterReconnect(ui));
+    }
+
+    private static Object redirect(Object network, Class<?> packetClass, Socket source, String target) throws Exception {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (DataOutputStream data = new DataOutputStream(buffer)) {
+            data.writeByte(0);
+            data.writeInt(3);
+            data.writeBoolean(false);
+            data.writeInt(1);
+            data.writeUTF(target);
+        }
+        Object packet = packetClass.getConstructor(int.class).newInstance(178);
+        Field senderField = packetClass.getField("a");
+        Object sender = senderField.getType().getConstructor(network.getClass(), Socket.class)
+                .newInstance(network, source);
+        senderField.set(packet, sender);
+        packetClass.getField("c").set(packet, buffer.toByteArray());
+        return packet;
+    }
+
+    private static void afterReconnect(ScriptEngine ui) {
+        try {
+            ElementDocument popup = ui.getRoot().getAlertOrPopup();
+            if (popup == null || !popup.getInnerRML().contains("Arena transfer failed")) {
+                ui.addRunnableToQueue(() -> afterReconnect(ui));
+                return;
+            }
+            check(transfers.get() == 1, "trusted packet did not reach the transfer worker");
+            trustedSocket.close();
+            Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
+            System.out.println("PASS: native Arena list, Join, and reconnect source checks");
+            System.exit(0);
         } catch (Throwable e) {
             fail(e);
         }

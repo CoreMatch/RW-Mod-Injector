@@ -1,15 +1,20 @@
 package com.corematch.rwmodinjector;
 
+import com.corrodinggames.rts.gameFramework.l;
 import java.io.IOException;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Field;
 import java.net.Socket;
 import java.security.ProtectionDomain;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLSocket;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -22,17 +27,30 @@ public final class NativeLobbyJoin {
     private static final String NETWORK = "com/corrodinggames/rts/gameFramework/j/";
     private static final String ADAPTER = "com/corematch/rwmodinjector/NativeLobbyJoin";
     private static final String DIAL = "(Ljava/lang/String;Z)Ljava/net/Socket;";
+    private static final String REDIRECT = "(Ljava/util/ArrayList;Z)V";
     private static final String TOKEN_PREFIX = "arena-join-";
     private static volatile NativeLobbyJoin active;
 
     interface Connector {
         Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException;
+
+        default Socket transfer(Socket source, String host, int port) throws IOException {
+            throw new IOException("Arena transfer is unavailable");
+        }
     }
 
     private final Connector connector;
     private final MethodHandle stockAddress;
     private final MethodHandle stockConnect;
+    private final MethodHandle stockReconnect;
+    private final Field packetSource;
+    private final Field sourceSocket;
+    private final Field currentSocket;
+    private final Field joining;
+    private final Field routeSelector;
+    private final Field gameNetwork;
     private final AtomicReference<Confirmation> pending = new AtomicReference<Confirmation>();
+    private final AtomicReference<Transfer> transfer = new AtomicReference<Transfer>();
 
     private NativeLobbyJoin(ClassLoader loader, Connector connector) throws ReflectiveOperationException {
         this.connector = connector;
@@ -42,6 +60,16 @@ public final class NativeLobbyJoin {
                 .asType(MethodType.methodType(String.class, Object.class));
         stockConnect = MethodHandles.publicLookup().findStatic(network, "b",
                 MethodType.methodType(Socket.class, String.class, boolean.class));
+        stockReconnect = MethodHandles.publicLookup().findVirtual(network, "a",
+                MethodType.methodType(void.class, ArrayList.class, boolean.class))
+                .asType(MethodType.methodType(void.class, Object.class, ArrayList.class, boolean.class));
+        packetSource = load(NETWORK + "au", loader).getField("a");
+        sourceSocket = load(NETWORK + "c", loader).getField("d");
+        currentSocket = network.getField("bv");
+        joining = network.getDeclaredField("bF");
+        joining.setAccessible(true);
+        routeSelector = network.getField("L");
+        gameNetwork = l.class.getField("bX");
     }
 
     static synchronized void install(Instrumentation inst, Connector connector)
@@ -55,7 +83,8 @@ public final class NativeLobbyJoin {
         try {
             load(ROOT, loader);
             load(NETWORK + "an", loader);
-            if (!hook.popup || !hook.worker) {
+            load(NETWORK + "ad", loader);
+            if (!hook.popup || !hook.worker || !hook.reconnect || !hook.manualReconnect) {
                 throw new IOException("Arena join hook unavailable for this game build");
             }
             active = new NativeLobbyJoin(loader, connector);
@@ -82,14 +111,66 @@ public final class NativeLobbyJoin {
             return (Socket) adapter.stockConnect.invokeExact(address, udp);
         }
         Confirmation confirmation = adapter.pending.get();
+        Transfer redirect = adapter.transfer.get();
+        if (!udp && redirect != null && redirect.address.equals(address)
+                && adapter.transfer.compareAndSet(redirect, null)) {
+            return adapter.follow(redirect);
+        }
         if (udp || confirmation == null || !confirmation.address.equals(address)
                 || !adapter.pending.compareAndSet(confirmation, null) || !confirmation.selection.isCurrent()) {
             throw new IOException("Arena lobby selection expired. Refresh and try again.");
         }
         try {
-            return adapter.connector.connect(confirmation.selection.snapshot, confirmation.selection.row);
+            Object network = adapter.gameNetwork.get(l.B());
+            Socket socket = adapter.connector.connect(confirmation.selection.snapshot, confirmation.selection.row);
+            adapter.routeSelector.set(network, null);
+            return socket;
         } catch (IOException e) {
             throw new IOException("Arena connection failed. Return to Arena to check your session.");
+        }
+    }
+
+    public static void reconnect(Object network, ArrayList<?> addresses, boolean debug, Object packet) throws Throwable {
+        NativeLobbyJoin adapter = active;
+        Socket current = (Socket) adapter.currentSocket.get(network);
+        Object sender = adapter.packetSource.get(packet);
+        Socket source = sender == null ? null : (Socket) adapter.sourceSocket.get(sender);
+        if (!(current instanceof SSLSocket) && !(source instanceof SSLSocket)) {
+            adapter.stockReconnect.invokeExact(network, addresses, debug);
+            return;
+        }
+        if (current != source || !(source instanceof SSLSocket) || adapter.joining.get(network) != null) {
+            return;
+        }
+        Transfer redirect = new Transfer(network, source, !debug && addresses.size() == 1
+                && addresses.get(0) instanceof String ? (String) addresses.get(0) : null);
+        adapter.transfer.set(redirect);
+        adapter.stockReconnect.invokeExact(network,
+                new ArrayList<String>(Collections.singletonList(redirect.address)), true);
+    }
+
+    public static Socket manualReconnect(String address, boolean udp, Socket previous) throws Throwable {
+        if (previous instanceof SSLSocket) {
+            throw new IOException("Return to the Arena lobby list to reconnect.");
+        }
+        return (Socket) active.stockConnect.invokeExact(address, udp);
+    }
+
+    private Socket follow(Transfer redirect) throws IOException, IllegalAccessException {
+        // The packet handler is synchronized and publishes the stock worker
+        // before releasing this monitor. Its completion needs that reference.
+        synchronized (redirect.network) {
+            if (currentSocket.get(redirect.network) != redirect.source) {
+                throw new IOException("Arena transfer is no longer current.");
+            }
+        }
+        try {
+            TransferTarget target = TransferTarget.parse(redirect.target);
+            Socket socket = connector.transfer(redirect.source, target.host, target.port);
+            routeSelector.set(redirect.network, target.selector);
+            return socket;
+        } catch (IOException e) {
+            throw new IOException("Arena transfer failed. Return to the lobby list.");
         }
     }
 
@@ -106,10 +187,59 @@ public final class NativeLobbyJoin {
         }
     }
 
+    private static final class Transfer {
+        final String address = TOKEN_PREFIX + UUID.randomUUID();
+        final Object network;
+        final Socket source;
+        final String target;
+
+        Transfer(Object network, Socket source, String target) {
+            this.network = network;
+            this.source = source;
+            this.target = target;
+        }
+    }
+
+    static final class TransferTarget {
+        final String host;
+        final int port;
+        final String selector;
+
+        private TransferTarget(String host, int port, String selector) {
+            this.host = host;
+            this.port = port;
+            this.selector = selector;
+        }
+
+        static TransferTarget parse(String target) throws IOException {
+            if (target == null || target.length() > 300) {
+                throw new IOException("invalid Arena transfer");
+            }
+            int colon = target.indexOf(':');
+            int slash = target.indexOf('/');
+            if (colon <= 0 || (slash >= 0 && slash <= colon)) {
+                throw new IOException("invalid Arena transfer");
+            }
+            String host = target.substring(0, colon);
+            LaunchChannel.requireHost(host);
+            String port = target.substring(colon + 1, slash < 0 ? target.length() : slash);
+            String selector = slash < 0 ? null : target.substring(slash + 1);
+            if (!port.matches("[1-9][0-9]{0,4}") ||
+                    (selector != null && !selector.matches("~hosted~[A-Z2-7]{26}"))) {
+                throw new IOException("invalid Arena transfer");
+            }
+            int destinationPort = Integer.parseInt(port);
+            LaunchChannel.requirePort((long) destinationPort);
+            return new TransferTarget(host, destinationPort, selector);
+        }
+    }
+
     private static final class JoinHook implements ClassFileTransformer {
         private final ClassLoader expected;
         volatile boolean popup;
         volatile boolean worker;
+        volatile boolean reconnect;
+        volatile boolean manualReconnect;
 
         JoinHook(ClassLoader expected) {
             this.expected = expected;
@@ -119,22 +249,64 @@ public final class NativeLobbyJoin {
         public byte[] transform(ClassLoader loader, String name, Class<?> type, ProtectionDomain domain,
                                 byte[] original) {
             boolean root = ROOT.equals(name);
-            if (loader != expected || (!root && !(NETWORK + "an").equals(name))) {
+            boolean network = (NETWORK + "ad").equals(name);
+            if (loader != expected || (!root && !network && !(NETWORK + "an").equals(name))) {
                 return null;
             }
-            int[] replacements = {0};
-            ClassWriter writer = new ClassWriter(0);
+            int[] replacements = {0, 0};
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             new ClassReader(original).accept(new ClassVisitor(Opcodes.ASM9, writer) {
                 @Override
                 public MethodVisitor visitMethod(int access, String method, String desc, String signature,
                                                  String[] exceptions) {
                     MethodVisitor target = super.visitMethod(access, method, desc, signature, exceptions);
+                    boolean redirect = network && "c".equals(method) && ("(L" + NETWORK + "au;)V").equals(desc);
+                    boolean manual = network && "V".equals(method) && "()Z".equals(desc);
                     boolean match = root ? "clickedServer".equals(method) && "(Ljava/lang/String;)V".equals(desc)
-                            : "run".equals(method) && "()V".equals(desc);
+                            : network ? redirect || manual : "run".equals(method) && "()V".equals(desc);
                     if (!match) {
                         return target;
                     }
                     return new MethodVisitor(Opcodes.ASM9, target) {
+                        // The game's frames drop the packet argument before dispatch.
+                        private static final int PACKET = 64;
+
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            if (redirect) {
+                                super.visitVarInsn(Opcodes.ALOAD, 1);
+                                super.visitVarInsn(Opcodes.ASTORE, PACKET);
+                            }
+                        }
+
+                        @Override
+                        public void visitFrame(int type, int count, Object[] locals, int stackCount, Object[] stack) {
+                            if (redirect) {
+                                int slots = count;
+                                for (int i = 0; i < count; i++) {
+                                    if (locals[i] == Opcodes.LONG || locals[i] == Opcodes.DOUBLE) {
+                                        slots++;
+                                    }
+                                }
+                                Object[] retained = new Object[count + PACKET - slots + 1];
+                                System.arraycopy(locals, 0, retained, 0, count);
+                                java.util.Arrays.fill(retained, count, retained.length - 1, Opcodes.TOP);
+                                retained[retained.length - 1] = NETWORK + "au";
+                                super.visitFrame(type, retained.length, retained, stackCount, stack);
+                            } else {
+                                super.visitFrame(type, count, locals, stackCount, stack);
+                            }
+                        }
+
+                        @Override
+                        public void visitMaxs(int stack, int locals) {
+                            if (redirect && locals > PACKET) {
+                                throw new IllegalStateException("Unexpected reconnect packet locals");
+                            }
+                            super.visitMaxs(stack, locals);
+                        }
+
                         @Override
                         public void visitMethodInsn(int opcode, String owner, String called, String descriptor,
                                                     boolean itf) {
@@ -142,8 +314,21 @@ public final class NativeLobbyJoin {
                                     && "e".equals(called) && "()Ljava/lang/String;".equals(descriptor)) {
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "address",
                                         "(Ljava/lang/Object;)Ljava/lang/String;", false);
-                            } else if (!root && opcode == Opcodes.INVOKESTATIC && (NETWORK + "ad").equals(owner)
+                            } else if (redirect && opcode == Opcodes.INVOKEVIRTUAL && (NETWORK + "ad").equals(owner)
+                                    && "a".equals(called) && REDIRECT.equals(descriptor)) {
+                                super.visitVarInsn(Opcodes.ALOAD, PACKET);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "reconnect",
+                                        "(Ljava/lang/Object;Ljava/util/ArrayList;ZLjava/lang/Object;)V", false);
+                            } else if (!root && (!network || manual) && opcode == Opcodes.INVOKESTATIC
+                                    && (NETWORK + "ad").equals(owner)
                                     && "b".equals(called) && DIAL.equals(descriptor)) {
+                                if (manual) {
+                                    super.visitVarInsn(Opcodes.ALOAD, 1);
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "manualReconnect",
+                                            "(Ljava/lang/String;ZLjava/net/Socket;)Ljava/net/Socket;", false);
+                                    replacements[1]++;
+                                    return;
+                                }
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "connect", DIAL, false);
                             } else {
                                 super.visitMethodInsn(opcode, owner, called, descriptor, itf);
@@ -153,13 +338,16 @@ public final class NativeLobbyJoin {
                         }
                     };
                 }
-            }, 0);
-            if (replacements[0] != 1) {
+            }, ClassReader.EXPAND_FRAMES);
+            if (replacements[0] != 1 || (network && replacements[1] != 1)) {
                 return null;
             }
             byte[] transformed = writer.toByteArray();
             if (root) {
                 popup = true;
+            } else if (network) {
+                reconnect = true;
+                manualReconnect = true;
             } else {
                 worker = true;
             }
