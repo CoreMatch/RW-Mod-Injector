@@ -13,6 +13,7 @@ import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLSocket;
 import org.objectweb.asm.ClassReader;
@@ -113,8 +114,12 @@ public final class NativeLobbyJoin {
         Confirmation confirmation = adapter.pending.get();
         Transfer redirect = adapter.transfer.get();
         if (!udp && redirect != null && redirect.address.equals(address)
-                && adapter.transfer.compareAndSet(redirect, null)) {
-            return adapter.follow(redirect);
+                && redirect.started.compareAndSet(false, true)) {
+            try {
+                return adapter.follow(redirect);
+            } finally {
+                adapter.transfer.compareAndSet(redirect, null);
+            }
         }
         if (udp || confirmation == null || !confirmation.address.equals(address)
                 || !adapter.pending.compareAndSet(confirmation, null) || !confirmation.selection.isCurrent()) {
@@ -144,9 +149,22 @@ public final class NativeLobbyJoin {
         }
         Transfer redirect = new Transfer(network, source, !debug && addresses.size() == 1
                 && addresses.get(0) instanceof String ? (String) addresses.get(0) : null);
-        adapter.transfer.set(redirect);
-        adapter.stockReconnect.invokeExact(network,
-                new ArrayList<String>(Collections.singletonList(redirect.address)), true);
+        if (!adapter.transfer.compareAndSet(null, redirect)) {
+            return;
+        }
+        try {
+            adapter.stockReconnect.invokeExact(network,
+                    new ArrayList<String>(Collections.singletonList(redirect.address)), true);
+        } catch (Throwable failure) {
+            adapter.transfer.compareAndSet(redirect, null);
+            throw failure;
+        }
+    }
+
+    static boolean transferring(Socket source) {
+        NativeLobbyJoin adapter = active;
+        Transfer redirect = adapter == null ? null : adapter.transfer.get();
+        return redirect != null && redirect.source == source;
     }
 
     public static Socket manualReconnect(String address, boolean udp, Socket previous) throws Throwable {
@@ -192,6 +210,7 @@ public final class NativeLobbyJoin {
         final Object network;
         final Socket source;
         final String target;
+        final AtomicBoolean started = new AtomicBoolean();
 
         Transfer(Object network, Socket source, String target) {
             this.network = network;

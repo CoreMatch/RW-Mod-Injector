@@ -46,6 +46,7 @@ public final class ArenaNativeUiProbe {
                 public Socket transfer(Socket source, String host, int port) throws IOException {
                     check(source == trustedSocket && host.equals("lobby.example.invalid") && port == 5124,
                             "native transfer lost socket or target");
+                    check(NativeLobbyJoin.transferring(source), "source disconnect could race its transfer");
                     check(transfers.incrementAndGet() == 1, "native transfer was dispatched twice");
                     throw new IOException("fixture transfer failure");
                 }
@@ -184,6 +185,7 @@ public final class ArenaNativeUiProbe {
                 return;
             }
             check(transfers.get() == 1, "trusted packet did not reach the transfer worker");
+            check(!NativeLobbyJoin.transferring(trustedSocket), "failed transfer retained its source");
             trustedSocket.close();
             Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
             System.out.println("PASS: native Arena list, Join, and reconnect source checks");

@@ -1,19 +1,26 @@
 package com.corematch.rwmodinjector;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /** Exercises the shipped premain on the game's JVM and classpath. */
 public final class ArenaLaunchProbe {
     private static final String LAUNCH = opaque(1);
     private static final String SECRET = opaque(2);
+    private static final String ATTEMPT = opaque(3);
 
     private static String opaque(int firstByte) {
         byte[] value = new byte[32];
@@ -24,6 +31,7 @@ public final class ArenaLaunchProbe {
     public static void main(String[] args) throws Exception {
         if ("child".equals(args[0])) {
             Files.createFile(Paths.get(args[1]));
+            closeFixtureSocket();
             return;
         }
         String marker = args[1];
@@ -35,7 +43,7 @@ public final class ArenaLaunchProbe {
         if (!Files.exists(Paths.get(marker))) {
             throw new AssertionError("authenticated enhanced startup did not enter game main");
         }
-        System.out.println("PASS: shipped Enhanced premain authenticates before game main and fails closed");
+        System.out.println("PASS: shipped Enhanced premain authenticates before game main and reports socket closure");
     }
 
     private static void run(String agent, String marker, boolean authenticate) throws Exception {
@@ -65,6 +73,14 @@ public final class ArenaLaunchProbe {
                             throw new AssertionError("incorrect launch authentication");
                         }
                         LaunchChannel.writeFrame(peer.getOutputStream(), frame("launch.ready"));
+                        Map<String, Object> status = LaunchChannel.readFrame(peer.getInputStream());
+                        if (!"game.status".equals(status.get("type")) || !"disconnected".equals(status.get("state"))
+                                || !ATTEMPT.equals(status.get("attempt_id"))) {
+                            throw new AssertionError("native socket closure was not reported");
+                        }
+                        Map<String, Object> result = frame("game.status.result");
+                        result.put("request_id", status.get("request_id"));
+                        LaunchChannel.writeFrame(peer.getOutputStream(), result);
                         waitFor(child, 0);
                     }
                 } else {
@@ -73,6 +89,36 @@ public final class ArenaLaunchProbe {
             } finally {
                 child.destroyForcibly();
             }
+        }
+    }
+
+    private static void closeFixtureSocket() throws Exception {
+        Field active = NativeLobbyJoin.class.getDeclaredField("active");
+        active.setAccessible(true);
+        Field connector = NativeLobbyJoin.class.getDeclaredField("connector");
+        connector.setAccessible(true);
+        ArenaRuntime runtime = (ArenaRuntime) connector.get(active.get(null));
+        Field current = ArenaRuntime.class.getDeclaredField("current");
+        current.setAccessible(true);
+        Constructor<ArenaGameConnection.Admitted> admitted = ArenaGameConnection.Admitted.class.getDeclaredConstructor(
+                SSLSocket.class, String.class, String.class, String.class, Set.class);
+        admitted.setAccessible(true);
+        try (SSLSocket socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket()) {
+            synchronized (runtime) {
+                current.set(runtime, admitted.newInstance(socket, "mca-fixture", "arena.example.invalid",
+                        ATTEMPT, Collections.singleton(5123)));
+                socket.close();
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            while (System.nanoTime() < deadline) {
+                synchronized (runtime) {
+                    if (current.get(runtime) == null) {
+                        return;
+                    }
+                }
+                Thread.sleep(20);
+            }
+            throw new AssertionError("closed socket was not released");
         }
     }
 

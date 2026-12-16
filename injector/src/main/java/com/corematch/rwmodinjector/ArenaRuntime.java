@@ -5,6 +5,9 @@ import java.lang.instrument.Instrumentation;
 import java.net.Socket;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLSocketFactory;
 
 /** Wires the native hooks to one authenticated desktop launch. */
@@ -29,16 +32,25 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
                 throw new IOException("Arena native hooks are not available", e);
             }
         });
+        ScheduledExecutorService observer = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "Arena game status");
+            thread.setDaemon(true);
+            return thread;
+        });
+        observer.scheduleWithFixedDelay(() -> {
+            if (runtime.desktop.isClosed()) {
+                observer.shutdown();
+            } else {
+                runtime.observeDisconnect();
+            }
+        }, 250, 250, TimeUnit.MILLISECONDS);
     }
 
     @Override
     public synchronized Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException {
+        observeDisconnect();
         if (current != null) {
-            if (!current.socket.isClosed()) {
-                throw new IOException("Leave the current Arena session before joining again");
-            }
-            status(current.attemptId, "disconnected");
-            current = null;
+            throw new IOException("Leave the current Arena session before joining again");
         }
         return admit(() -> game.connect(snapshot, row));
     }
@@ -49,10 +61,14 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
         if (previous == null || previous.socket != source) {
             throw new IOException("Arena transfer has no current admission");
         }
-        return admit(() -> game.transfer(previous, host, port));
+        return admit(() -> game.transfer(previous, host, port), previous);
     }
 
     private Socket admit(Dial dial) throws IOException {
+        return admit(dial, null);
+    }
+
+    private Socket admit(Dial dial, ArenaGameConnection.Admitted previous) throws IOException {
         ArenaGameConnection.Admitted next = null;
         try {
             next = dial.connect();
@@ -68,6 +84,9 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
                 }
             }
             if (approvedAttempt != null) {
+                if (previous != null) {
+                    current = null;
+                }
                 try {
                     status(approvedAttempt, "failed");
                 } catch (IOException ignored) {
@@ -77,6 +96,19 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             throw failure;
         } finally {
             approvedAttempt = null;
+        }
+    }
+
+    private synchronized void observeDisconnect() {
+        if (current == null || !current.socket.isClosed() || NativeLobbyJoin.transferring(current.socket)) {
+            return;
+        }
+        String ended = current.attemptId;
+        current = null;
+        try {
+            status(ended, "disconnected");
+        } catch (IOException ignored) {
+            // The game remains free to use stock LAN and Direct Join.
         }
     }
 

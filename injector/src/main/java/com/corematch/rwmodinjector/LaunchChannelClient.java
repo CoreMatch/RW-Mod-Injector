@@ -128,6 +128,10 @@ public final class LaunchChannelClient implements AutoCloseable {
         }
     }
 
+    boolean isClosed() {
+        return socket.isClosed();
+    }
+
     @Override
     public void close() throws IOException {
         socket.close();
