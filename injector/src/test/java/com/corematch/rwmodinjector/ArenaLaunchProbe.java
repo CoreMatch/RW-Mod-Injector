@@ -100,6 +100,10 @@ public final class ArenaLaunchProbe {
         ArenaRuntime runtime = (ArenaRuntime) connector.get(active.get(null));
         Field current = ArenaRuntime.class.getDeclaredField("current");
         current.setAccessible(true);
+        Field initial = ArenaRuntime.class.getDeclaredField("currentInitial");
+        initial.setAccessible(true);
+        Field last = ArenaRuntime.class.getDeclaredField("lastRegistration");
+        last.setAccessible(true);
         Constructor<ArenaGameConnection.Admitted> admitted = ArenaGameConnection.Admitted.class.getDeclaredConstructor(
                 SSLSocket.class, String.class, String.class, String.class, Set.class);
         admitted.setAccessible(true);
@@ -107,12 +111,23 @@ public final class ArenaLaunchProbe {
             synchronized (runtime) {
                 current.set(runtime, admitted.newInstance(socket, "mca-fixture", "arena.example.invalid",
                         ATTEMPT, Collections.singleton(5123)));
+                initial.setBoolean(runtime, true);
+                if (!runtime.registerIdentity(socket, "native-fixture")
+                        || runtime.registerIdentity(socket, "changed-fixture")) {
+                    throw new AssertionError("registration was not pinned to its socket");
+                }
                 socket.close();
             }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
             while (System.nanoTime() < deadline) {
                 synchronized (runtime) {
                     if (current.get(runtime) == null) {
+                        Object registration = last.get(runtime);
+                        Field identity = registration.getClass().getDeclaredField("identity");
+                        identity.setAccessible(true);
+                        if (!"native-fixture".equals(identity.get(registration))) {
+                            throw new AssertionError("initial registration identity did not survive its disconnect");
+                        }
                         return;
                     }
                 }

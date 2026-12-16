@@ -15,6 +15,9 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
     private final ArenaGameConnection game;
     private LaunchChannelClient desktop;
     private ArenaGameConnection.Admitted current;
+    private String currentIdentity;
+    private boolean currentInitial;
+    private Registration lastRegistration;
     private String approvedAttempt;
 
     private ArenaRuntime() {
@@ -52,7 +55,19 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
         if (current != null) {
             throw new IOException("Leave the current Arena session before joining again");
         }
+        lastRegistration = null;
         return admit(() -> game.connect(snapshot, row));
+    }
+
+    @Override
+    public synchronized boolean registerIdentity(Socket socket, String identity) {
+        if (current == null || current.socket != socket) {
+            return false;
+        }
+        if (currentIdentity == null) {
+            currentIdentity = identity;
+        }
+        return currentIdentity.equals(identity);
     }
 
     @Override
@@ -74,6 +89,8 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             next = dial.connect();
             status(next.attemptId, "connected");
             current = next;
+            currentIdentity = null;
+            currentInitial = previous == null;
             return next.socket;
         } catch (IOException failure) {
             if (next != null) {
@@ -104,11 +121,24 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             return;
         }
         String ended = current.attemptId;
+        lastRegistration = currentInitial && currentIdentity != null
+                ? new Registration(ended, currentIdentity) : null;
+        currentIdentity = null;
         current = null;
         try {
             status(ended, "disconnected");
         } catch (IOException ignored) {
             // The game remains free to use stock LAN and Direct Join.
+        }
+    }
+
+    private static final class Registration {
+        final String attempt;
+        final String identity;
+
+        Registration(String attempt, String identity) {
+            this.attempt = attempt;
+            this.identity = identity;
         }
     }
 

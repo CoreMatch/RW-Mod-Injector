@@ -1,6 +1,8 @@
 package com.corematch.rwmodinjector;
 
 import com.corrodinggames.rts.gameFramework.l;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
@@ -29,6 +31,7 @@ public final class NativeLobbyJoin {
     private static final String ADAPTER = "com/corematch/rwmodinjector/NativeLobbyJoin";
     private static final String DIAL = "(Ljava/lang/String;Z)Ljava/net/Socket;";
     private static final String REDIRECT = "(Ljava/util/ArrayList;Z)V";
+    private static final String SEND = "(L" + NETWORK + "c;L" + NETWORK + "au;)V";
     private static final String TOKEN_PREFIX = "arena-join-";
     private static volatile NativeLobbyJoin active;
 
@@ -38,13 +41,19 @@ public final class NativeLobbyJoin {
         default Socket transfer(Socket source, String host, int port) throws IOException {
             throw new IOException("Arena transfer is unavailable");
         }
+
+        default boolean registerIdentity(Socket socket, String identity) {
+            return true;
+        }
     }
 
     private final Connector connector;
     private final MethodHandle stockAddress;
     private final MethodHandle stockConnect;
     private final MethodHandle stockReconnect;
+    private final MethodHandle stockSend;
     private final Field packetSource;
+    private final Field packetBody;
     private final Field sourceSocket;
     private final Field currentSocket;
     private final Field joining;
@@ -64,8 +73,14 @@ public final class NativeLobbyJoin {
         stockReconnect = MethodHandles.publicLookup().findVirtual(network, "a",
                 MethodType.methodType(void.class, ArrayList.class, boolean.class))
                 .asType(MethodType.methodType(void.class, Object.class, ArrayList.class, boolean.class));
-        packetSource = load(NETWORK + "au", loader).getField("a");
-        sourceSocket = load(NETWORK + "c", loader).getField("d");
+        Class<?> connection = load(NETWORK + "c", loader);
+        Class<?> packet = load(NETWORK + "au", loader);
+        stockSend = MethodHandles.publicLookup().findVirtual(network, "a",
+                MethodType.methodType(void.class, connection, packet))
+                .asType(MethodType.methodType(void.class, Object.class, Object.class, Object.class));
+        packetSource = packet.getField("a");
+        packetBody = packet.getField("c");
+        sourceSocket = connection.getField("d");
         currentSocket = network.getField("bv");
         joining = network.getDeclaredField("bF");
         joining.setAccessible(true);
@@ -85,7 +100,7 @@ public final class NativeLobbyJoin {
             load(ROOT, loader);
             load(NETWORK + "an", loader);
             load(NETWORK + "ad", loader);
-            if (!hook.popup || !hook.worker || !hook.reconnect || !hook.manualReconnect) {
+            if (!hook.popup || !hook.worker || !hook.reconnect || !hook.manualReconnect || !hook.register) {
                 throw new IOException("Arena join hook unavailable for this game build");
             }
             active = new NativeLobbyJoin(loader, connector);
@@ -174,6 +189,45 @@ public final class NativeLobbyJoin {
         return (Socket) active.stockConnect.invokeExact(address, udp);
     }
 
+    public static void register(Object network, Object connection, Object packet) throws Throwable {
+        NativeLobbyJoin adapter = active;
+        Socket socket = connection == null ? null : (Socket) adapter.sourceSocket.get(connection);
+        if (socket instanceof SSLSocket) {
+            try {
+                String identity = registrationIdentity((byte[]) adapter.packetBody.get(packet));
+                if (!adapter.connector.registerIdentity(socket, identity)) {
+                    socket.close();
+                    return;
+                }
+            } catch (IOException invalid) {
+                socket.close();
+                return;
+            }
+        }
+        adapter.stockSend.invokeExact(network, connection, packet);
+    }
+
+    static String registrationIdentity(byte[] body) throws IOException {
+        if (body == null || body.length > 4096) {
+            throw new IOException("Invalid native Arena registration");
+        }
+        DataInputStream in = new DataInputStream(new ByteArrayInputStream(body));
+        in.readUTF();
+        in.readInt();
+        in.readInt();
+        in.readInt();
+        in.readUTF();
+        if (in.readBoolean()) {
+            in.readUTF();
+        }
+        in.readUTF();
+        String identity = in.readUTF();
+        if (identity.isEmpty() || identity.length() > 128) {
+            throw new IOException("Invalid native Arena identity");
+        }
+        return identity;
+    }
+
     private Socket follow(Transfer redirect) throws IOException, IllegalAccessException {
         // The packet handler is synchronized and publishes the stock worker
         // before releasing this monitor. Its completion needs that reference.
@@ -259,6 +313,7 @@ public final class NativeLobbyJoin {
         volatile boolean worker;
         volatile boolean reconnect;
         volatile boolean manualReconnect;
+        volatile boolean register;
 
         JoinHook(ClassLoader expected) {
             this.expected = expected;
@@ -272,7 +327,7 @@ public final class NativeLobbyJoin {
             if (loader != expected || (!root && !network && !(NETWORK + "an").equals(name))) {
                 return null;
             }
-            int[] replacements = {0, 0};
+            int[] replacements = {0, 0, 0};
             ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             new ClassReader(original).accept(new ClassVisitor(Opcodes.ASM9, writer) {
                 @Override
@@ -281,8 +336,9 @@ public final class NativeLobbyJoin {
                     MethodVisitor target = super.visitMethod(access, method, desc, signature, exceptions);
                     boolean redirect = network && "c".equals(method) && ("(L" + NETWORK + "au;)V").equals(desc);
                     boolean manual = network && "V".equals(method) && "()Z".equals(desc);
+                    boolean registration = network && "h".equals(method) && ("(L" + NETWORK + "c;)V").equals(desc);
                     boolean match = root ? "clickedServer".equals(method) && "(Ljava/lang/String;)V".equals(desc)
-                            : network ? redirect || manual : "run".equals(method) && "()V".equals(desc);
+                            : network ? redirect || manual || registration : "run".equals(method) && "()V".equals(desc);
                     if (!match) {
                         return target;
                     }
@@ -329,6 +385,13 @@ public final class NativeLobbyJoin {
                         @Override
                         public void visitMethodInsn(int opcode, String owner, String called, String descriptor,
                                                     boolean itf) {
+                            if (registration && opcode == Opcodes.INVOKEVIRTUAL && (NETWORK + "ad").equals(owner)
+                                    && "a".equals(called) && SEND.equals(descriptor)) {
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "register",
+                                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+                                replacements[2]++;
+                                return;
+                            }
                             if (root && opcode == Opcodes.INVOKEVIRTUAL && (NETWORK + "g").equals(owner)
                                     && "e".equals(called) && "()Ljava/lang/String;".equals(descriptor)) {
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "address",
@@ -358,7 +421,7 @@ public final class NativeLobbyJoin {
                     };
                 }
             }, ClassReader.EXPAND_FRAMES);
-            if (replacements[0] != 1 || (network && replacements[1] != 1)) {
+            if (replacements[0] != 1 || (network && (replacements[1] != 1 || replacements[2] != 1))) {
                 return null;
             }
             byte[] transformed = writer.toByteArray();
@@ -367,6 +430,7 @@ public final class NativeLobbyJoin {
             } else if (network) {
                 reconnect = true;
                 manualReconnect = true;
+                register = true;
             } else {
                 worker = true;
             }

@@ -23,6 +23,8 @@ public final class ArenaNativeUiProbe {
     private static final AtomicInteger requests = new AtomicInteger();
     private static final AtomicInteger connections = new AtomicInteger();
     private static final AtomicInteger transfers = new AtomicInteger();
+    private static final AtomicInteger registrations = new AtomicInteger();
+    private static String expectedIdentity;
     private static Socket trustedSocket;
     private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
             + "\"host\":\"lobby.example.invalid\",\"port\":5123,\"players\":3,"
@@ -49,6 +51,14 @@ public final class ArenaNativeUiProbe {
                     check(NativeLobbyJoin.transferring(source), "source disconnect could race its transfer");
                     check(transfers.incrementAndGet() == 1, "native transfer was dispatched twice");
                     throw new IOException("fixture transfer failure");
+                }
+
+                @Override
+                public boolean registerIdentity(Socket source, String identity) {
+                    check(source != trustedSocket && identity.equals(expectedIdentity),
+                            "identity observer did not read the stock registration value");
+                    registrations.incrementAndGet();
+                    return false;
                 }
             });
             NativeLobbyRefresh.install(instrumentation, ArenaNativeUiProbe::loadFixture);
@@ -146,6 +156,7 @@ public final class ArenaNativeUiProbe {
         Object network = l.class.getField("bX").get(l.B());
         Class<?> networkClass = network.getClass();
         Class<?> packetClass = Class.forName("com.corrodinggames.rts.gameFramework.j.au");
+        verifyRegistration(network, networkClass, packetClass.getField("a").getType());
         java.lang.reflect.Method handle = networkClass.getMethod("c", packetClass);
         trustedSocket = SSLSocketFactory.getDefault().createSocket();
         networkClass.getField("bv").set(network, trustedSocket);
@@ -157,6 +168,28 @@ public final class ArenaNativeUiProbe {
         check(joining.get(network) == null, "foreign packet started a reconnect worker");
         handle.invoke(network, redirect(network, packetClass, trustedSocket, "lobby.example.invalid:5124"));
         ui.addRunnableToQueue(() -> afterReconnect(ui));
+    }
+
+    private static void verifyRegistration(Object network, Class<?> networkClass, Class<?> connectionClass)
+            throws Exception {
+        Field server = networkClass.getDeclaredField("S");
+        Field player = networkClass.getDeclaredField("y");
+        server.setAccessible(true);
+        player.setAccessible(true);
+        Object previousServer = server.get(network);
+        Object previousPlayer = player.get(network);
+        try (Socket rejected = SSLSocketFactory.getDefault().createSocket()) {
+            server.set(network, "arena-registration-test");
+            player.set(network, "test");
+            expectedIdentity = (String) networkClass.getMethod("Z").invoke(network);
+            Object sender = connectionClass.getConstructor(networkClass, Socket.class).newInstance(network, rejected);
+            networkClass.getMethod("h", connectionClass).invoke(network, sender);
+            check(rejected.isClosed() && registrations.get() == 1,
+                    "enhanced registration send ignored the observer result");
+        } finally {
+            server.set(network, previousServer);
+            player.set(network, previousPlayer);
+        }
     }
 
     private static Object redirect(Object network, Class<?> packetClass, Socket source, String target) throws Exception {
