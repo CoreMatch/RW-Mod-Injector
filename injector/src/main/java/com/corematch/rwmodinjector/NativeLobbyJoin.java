@@ -43,6 +43,10 @@ public final class NativeLobbyJoin {
             throw new IOException("Arena transfer is unavailable");
         }
 
+        default boolean canTransfer() {
+            return true;
+        }
+
         default boolean registerIdentity(Socket socket, String identity) {
             return true;
         }
@@ -215,7 +219,8 @@ public final class NativeLobbyJoin {
             adapter.stockReconnect.invokeExact(network, addresses, debug);
             return;
         }
-        if (current != source || !(source instanceof SSLSocket) || adapter.joining.get(network) != null) {
+        if (current != source || !(source instanceof SSLSocket) || adapter.joining.get(network) != null
+                || !adapter.connector.canTransfer()) {
             return;
         }
         Transfer redirect = new Transfer(network, source, !debug && addresses.size() == 1

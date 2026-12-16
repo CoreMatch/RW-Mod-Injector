@@ -36,6 +36,7 @@ public final class ArenaNativeUiProbe {
     private static final CountDownLatch releaseClosedPage = new CountDownLatch(1);
     private static String expectedIdentity;
     private static Socket trustedSocket;
+    private static boolean transferAllowed = true;
     private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
             + "\"host\":\"lobby.example.invalid\",\"port\":5123,\"players\":3,"
             + "\"capacity\":10,\"game_version\":176}";
@@ -53,6 +54,11 @@ public final class ArenaNativeUiProbe {
                             "native connector lost the confirmed row");
                     check(connections.incrementAndGet() == 1, "confirmed row connected twice");
                     throw new IOException("fixture failure");
+                }
+
+                @Override
+                public boolean canTransfer() {
+                    return transferAllowed;
                 }
 
                 @Override
@@ -283,6 +289,11 @@ public final class ArenaNativeUiProbe {
         } catch (IOException expected) {
             // The selector is native route metadata, never a free-form path.
         }
+        transferAllowed = false;
+        handle.invoke(network, redirect(network, packetClass, trustedSocket, endpoint + "/" + selector));
+        check(joining.get(network) == null && !trustedSocket.isClosed() && transfers.get() == 0,
+                "revoked launch started a reconnect or closed the source");
+        transferAllowed = true;
         handle.invoke(network, redirect(network, packetClass, trustedSocket, endpoint + "/" + selector));
         ui.addRunnableToQueue(() -> afterReconnect(ui));
     }

@@ -77,9 +77,14 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
     }
 
     @Override
+    public boolean canTransfer() {
+        return desktop != null && !desktop.isClosed();
+    }
+
+    @Override
     public synchronized Socket transfer(Socket source, String host, int port) throws IOException {
         ArenaGameConnection.Admitted previous = current;
-        if (previous == null || previous.socket != source) {
+        if (!canTransfer() || previous == null || previous.socket != source) {
             throw new IOException("Arena transfer has no current admission");
         }
         return admit(() -> game.transfer(previous, host, port), previous);
