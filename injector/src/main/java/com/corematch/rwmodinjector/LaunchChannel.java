@@ -256,20 +256,20 @@ public final class LaunchChannel {
         }
     }
 
-    private static void requirePort(Object value) throws IOException {
+    static void requirePort(Object value) throws IOException {
         if (!(value instanceof Long) || ((Long) value).longValue() < 1L
                 || ((Long) value).longValue() > 65535L) {
             throw new IOException("invalid launch channel port");
         }
     }
 
-    private static void requireLobbyID(Object value) throws IOException {
+    static void requireLobbyID(Object value) throws IOException {
         if (!(value instanceof String) || !LOBBY_ID.matcher((String) value).matches()) {
             throw new IOException("invalid launch channel lobby id");
         }
     }
 
-    private static void requireHost(Object value) throws IOException {
+    static void requireHost(Object value) throws IOException {
         if (!(value instanceof String)) {
             throw new IOException("invalid launch channel host");
         }

@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.time.Instant;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -25,6 +26,7 @@ public final class SelfTest {
         jsonBasics();
         launchChannelFrames();
         launchChannelClient();
+        lobbySnapshots();
         manifestParse();
         failureClassification();
         if (failures > 0) {
@@ -38,6 +40,48 @@ public final class SelfTest {
         if (!cond) {
             failures++;
             System.err.println("FAIL: " + what);
+        }
+    }
+
+    private static void lobbySnapshots() {
+        Instant now = Instant.parse("2026-12-16T08:00:05Z");
+        String first = "{\"id\":\"mca-a\",\"label\":\"CoreMatch\","
+                + "\"host\":\"lobby.example.invalid\",\"port\":5123,"
+                + "\"players\":3,\"capacity\":10,\"game_version\":176}";
+        String snapshot = "{\"observed_at\":\"2026-12-16T08:00:00Z\","
+                + "\"expires_at\":\"2026-12-16T08:00:15Z\",\"lobbies\":[%s]}";
+        String good = String.format(snapshot, first);
+        try {
+            LobbySnapshot result = LobbySnapshot.parse(Json.parse(good), now);
+            check(result.rows.size() == 1 && result.rows.get(0).port == 5123
+                    && "mca-a".equals(result.rows.get(0).id), "complete lobby snapshot accepted");
+            check(LobbySnapshot.parse(Json.parse(String.format(snapshot, "")), now).rows.isEmpty(),
+                    "empty lobby snapshot accepted");
+        } catch (IOException e) {
+            check(false, "valid lobby snapshot rejected");
+        }
+
+        String[] rejected = {
+            good.replace("08:00:15Z", "08:00:05Z"),
+            good.replace("08:00:15Z", "08:00:16Z"),
+            good.replace("08:00:00Z", "08:00:06Z"),
+            good.replace("176", "176.0"),
+            good.replace("\"players\":3", "\"players\":10"),
+            good.replace("CoreMatch", "Core,Match"),
+            good.replace("lobby.example.invalid", "127.0.0.1"),
+            good.replace("\"game_version\":176", "\"game_version\":176,\"extra\":true"),
+            String.format(snapshot, first + "," + first.replace("mca-a", "mca-b")
+                    .replace("CoreMatch", "Other")),
+            String.format(snapshot, first + "," + first.replace("mca-a", "mca-b")
+                    .replace("5123", "5124").replace("CoreMatch", "corematch")),
+        };
+        for (int index = 0; index < rejected.length; index++) {
+            try {
+                LobbySnapshot.parse(Json.parse(rejected[index]), now);
+                check(false, "lobby snapshot must reject invalid fixture " + index);
+            } catch (IOException expected) {
+                // The whole snapshot is rejected; no partial result can escape.
+            }
         }
     }
 
