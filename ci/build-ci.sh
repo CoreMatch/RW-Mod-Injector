@@ -58,4 +58,11 @@ Can-Retransform-Classes: true
 EOF
 
 jar cfm "$BUILD/ci-rw-mod-injector.jar" "$BUILD/ci-manifest.txt" -C "$CLASSES" .
+
+# 5. 运行不依赖游戏引擎的纯逻辑自测
+javac --release 8 -Xlint:-options \
+  -cp "$CLASSES" \
+  -d "$CLASSES" "$ROOT/injector/src/test/java/com/corematch/rwmodinjector/SelfTest.java"
+java -cp "$CLASSES" com.corematch.rwmodinjector.SelfTest
+
 echo "OK: $BUILD/ci-rw-mod-injector.jar (CI build against stubs)"

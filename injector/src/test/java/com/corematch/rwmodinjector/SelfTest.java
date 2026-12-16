@@ -1,6 +1,7 @@
 package com.corematch.rwmodinjector;
 
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -42,6 +43,42 @@ public final class SelfTest {
         // 转义与中文
         Map<String, Object> esc = Json.asObject(Json.parse("{\"s\":\"a\\\"b\\u4e2d\"}"));
         check("a\"b\u4e2d".equals(Json.asString(esc.get("s"))), "Json escapes");
+
+        Map<String, Object> value = new LinkedHashMap<String, Object>();
+        value.put("text", "quote \" slash \\ newline\n tab\t control\u0001 中文");
+        value.put("items", java.util.Arrays.asList(Boolean.TRUE, 7L, null));
+        String encoded = Json.stringify(value);
+        Map<String, Object> decoded = Json.asObject(Json.parse(encoded));
+        check(value.get("text").equals(decoded.get("text")), "Json stringify escapes and Unicode");
+        List<Object> items = Json.asArray(decoded.get("items"));
+        check(items.size() == 3 && Boolean.TRUE.equals(items.get(0))
+                && Json.asLong(items.get(1)) == 7L && items.get(2) == null,
+                "Json stringify nested values");
+        check(rejectsJson("{\"a\":1,\"a\":2}"), "Json rejects duplicate properties");
+        check(rejectsJson("{\"outer\":{\"a\":1,\"a\":2}}"),
+                "Json rejects nested duplicate properties");
+        check(rejectsStringify(new Object()), "Json rejects unsupported values");
+        Map<Object, Object> invalidKey = new LinkedHashMap<Object, Object>();
+        invalidKey.put(Integer.valueOf(1), "value");
+        check(rejectsStringify(invalidKey), "Json rejects non-string object keys");
+    }
+
+    private static boolean rejectsJson(String text) {
+        try {
+            Json.parse(text);
+            return false;
+        } catch (IllegalArgumentException expected) {
+            return true;
+        }
+    }
+
+    private static boolean rejectsStringify(Object value) {
+        try {
+            Json.stringify(value);
+            return false;
+        } catch (IllegalArgumentException expected) {
+            return true;
+        }
     }
 
     private static void manifestParse() {

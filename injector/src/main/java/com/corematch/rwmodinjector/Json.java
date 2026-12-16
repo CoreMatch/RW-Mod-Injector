@@ -6,8 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 最小 JSON 解析器 (对象/数组/字符串/数字/布尔/null), 只服务于清单解析.
- * 零第三方依赖; 输入来自控制面清单端点, 解析失败即装配失败回退.
+ * Minimal dependency-free JSON parser and serializer for control-plane data.
  */
 public final class Json {
 
@@ -27,6 +26,79 @@ public final class Json {
             throw new IllegalArgumentException("trailing JSON content at " + p.i);
         }
         return v;
+    }
+
+    public static String stringify(Object value) {
+        StringBuilder out = new StringBuilder();
+        writeValue(out, value);
+        return out.toString();
+    }
+
+    private static void writeValue(StringBuilder out, Object value) {
+        if (value == null) {
+            out.append("null");
+        } else if (value instanceof String) {
+            writeString(out, (String) value);
+        } else if (value instanceof Number || value instanceof Boolean) {
+            out.append(value);
+        } else if (value instanceof Map) {
+            out.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                if (!(entry.getKey() instanceof String)) {
+                    throw new IllegalArgumentException("JSON object key is not a string");
+                }
+                if (!first) {
+                    out.append(',');
+                }
+                first = false;
+                writeString(out, (String) entry.getKey());
+                out.append(':');
+                writeValue(out, entry.getValue());
+            }
+            out.append('}');
+        } else if (value instanceof List) {
+            out.append('[');
+            boolean first = true;
+            for (Object item : (List<?>) value) {
+                if (!first) {
+                    out.append(',');
+                }
+                first = false;
+                writeValue(out, item);
+            }
+            out.append(']');
+        } else {
+            throw new IllegalArgumentException("unsupported JSON value: " + typeName(value));
+        }
+    }
+
+    private static void writeString(StringBuilder out, String value) {
+        out.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        out.append("\\u");
+                        String hex = Integer.toHexString(c);
+                        for (int pad = hex.length(); pad < 4; pad++) {
+                            out.append('0');
+                        }
+                        out.append(hex);
+                    } else {
+                        out.append(c);
+                    }
+            }
+        }
+        out.append('"');
     }
 
     @SuppressWarnings("unchecked")
@@ -106,6 +178,9 @@ public final class Json {
             }
             i++;
             ws();
+            if (m.containsKey(key)) {
+                throw new IllegalArgumentException("duplicate JSON property '" + key + "'");
+            }
             m.put(key, value());
             ws();
             char c = s.charAt(i);
