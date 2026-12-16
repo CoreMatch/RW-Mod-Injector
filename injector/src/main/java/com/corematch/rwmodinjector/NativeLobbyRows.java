@@ -25,6 +25,7 @@ final class NativeLobbyRows {
     private final Field[] text;
     private final Field[] integers;
     private final Field open;
+    private final Field lan;
     private List<Object> managed = Collections.emptyList();
 
     NativeLobbyRows(ClassLoader loader) throws ReflectiveOperationException {
@@ -39,6 +40,18 @@ final class NativeLobbyRows {
         text = fields(row, String.class, "b", "c", "d", "j", "k", "n", "q", "r", "s", "t", "u");
         integers = fields(row, int.class, "g", "l", "v", "w");
         open = field(row, "h", boolean.class);
+        lan = field(row, "a", boolean.class);
+    }
+
+    boolean hasLanRows() throws ReflectiveOperationException {
+        synchronized (discoveryLock.get(null)) {
+            for (Object row : (ConcurrentLinkedQueue<?>) queue.get(network.get(l.B()))) {
+                if (lan.getBoolean(row)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Invoke on the UI thread. A null or expired snapshot clears only Arena's rows. */

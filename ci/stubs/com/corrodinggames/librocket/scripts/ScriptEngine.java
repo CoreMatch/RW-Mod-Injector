@@ -13,10 +13,14 @@ public class ScriptEngine {
         return null;
     }
 
-    public void addRunnableToQueue(Runnable r) {
+    public Action addRunnableToQueue(Runnable r) {
+        return null;
     }
 
     public Root getRootNoCheck() {
         return null;
+    }
+
+    public static class Action {
     }
 }

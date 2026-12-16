@@ -30,7 +30,7 @@ asm="${ASM_JAR:-$HOME/.m2/repository/org/ow2/asm/asm/9.7/asm-9.7.jar}"
 asm="$(realpath -- "$asm")"
 mkdir -p "$work/classes" "$work/game" "$work/home"
 javac --release 8 -Xlint:-options -cp "$classpath:$asm" -d "$work/classes" \
-  "$sources/ArenaNativeUiProbe.java" "$main/NativeLobbyRows.java" "$main/LobbySnapshot.java" \
+  "$sources/ArenaNativeUiProbe.java" "$main/NativeLobbyRefresh.java" "$main/NativeLobbyRows.java" "$main/LobbySnapshot.java" \
   "$main/LaunchChannel.java" "$main/LaunchChannelClient.java" "$main/Json.java"
 printf 'Premain-Class: com.corematch.rwmodinjector.ArenaNativeUiProbe\n' > "$work/manifest"
 jar cfm "$work/probe.jar" "$work/manifest" -C "$work/classes" .
