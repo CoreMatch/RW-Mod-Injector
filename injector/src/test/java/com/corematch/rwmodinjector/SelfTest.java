@@ -75,7 +75,6 @@ public final class SelfTest {
 
     private static void launchChannelFrames() {
         Map<String, Object> frame = channelFrame("game.status");
-        frame.put("request_id", "request-1");
         ByteArrayOutputStream encoded = new ByteArrayOutputStream();
         try {
             LaunchChannel.writeFrame(encoded, frame);
@@ -95,7 +94,7 @@ public final class SelfTest {
             };
             Map<String, Object> decoded = LaunchChannel.readFrame(oneByteAtATime);
             check("game.status".equals(decoded.get("type"))
-                    && "request-1".equals(decoded.get("request_id")),
+                    && opaqueID().equals(decoded.get("request_id")),
                     "LaunchChannel reads partial stream data");
         } catch (IOException e) {
             check(false, "LaunchChannel round trip: " + e);
@@ -112,22 +111,46 @@ public final class SelfTest {
                 "LaunchChannel rejects duplicate JSON properties");
         check(rejectsFrame(frameBytes("{\"v\":2,\"type\":\"game.status\"}")),
                 "LaunchChannel rejects unsupported protocol version");
+        check(rejectsFrame(frameBytes("{\"v\":1,\"type\":\"lobbies.read\",\"request_id\":\""
+                        + opaqueID() + "\",\"unexpected\":true}")),
+                "LaunchChannel rejects unknown message properties");
+        check(rejectsFrame(frameBytes("{\"v\":1,\"type\":\"lobbies.read\",\"request_id\":\"bad\"}")),
+                "LaunchChannel rejects non-canonical correlation values");
+        check(rejectsFrame(frameBytes("{\"v\":1,\"type\":\"connection.result\",\"request_id\":\""
+                        + opaqueID() + "\",\"error\":\"not-stable\"}")),
+                "LaunchChannel rejects free-form error text");
+
+        Map<String, Object> bootstrap = channelFrame("bootstrap");
+        bootstrap.put("port", Long.valueOf(43210));
+        bootstrap.put("launch_id", opaqueID());
+        bootstrap.put("secret", opaqueID());
+        ByteArrayOutputStream bootstrapBytes = new ByteArrayOutputStream();
+        try {
+            LaunchChannel.writeFrame(bootstrapBytes, bootstrap);
+            check("bootstrap".equals(LaunchChannel.readFrame(
+                    new ByteArrayInputStream(bootstrapBytes.toByteArray())).get("type")),
+                    "LaunchChannel validates bootstrap frame");
+        } catch (IOException e) {
+            check(false, "LaunchChannel bootstrap frame: " + e);
+        }
 
         ByteArrayOutputStream largeResult = new ByteArrayOutputStream();
         Map<String, Object> result = channelFrame("lobbies.result");
-        result.put("data", repeat('x', 5000));
+        Map<String, Object> resultData = new LinkedHashMap<String, Object>();
+        resultData.put("payload", repeat('x', 5000));
+        result.put("data", resultData);
         try {
             LaunchChannel.writeFrame(largeResult, result);
             Map<String, Object> decoded = LaunchChannel.readFrame(
                     new ByteArrayInputStream(largeResult.toByteArray()));
-            check(((String) decoded.get("data")).length() == 5000,
+            check(((String) Json.asObject(decoded.get("data")).get("payload")).length() == 5000,
                     "LaunchChannel permits bounded lobby result frames");
         } catch (IOException e) {
             check(false, "LaunchChannel lobby result frame: " + e);
         }
 
-        Map<String, Object> oversizedRequest = channelFrame("game.status");
-        oversizedRequest.put("data", repeat('x', LaunchChannel.MAX_FRAME_BYTES));
+        Map<String, Object> oversizedRequest = channelFrame("connection.result");
+        oversizedRequest.put("error", "rw_" + repeat('x', LaunchChannel.MAX_FRAME_BYTES));
         try {
             LaunchChannel.writeFrame(new ByteArrayOutputStream(), oversizedRequest);
             check(false, "LaunchChannel rejects oversized ordinary frames");
@@ -148,7 +171,22 @@ public final class SelfTest {
         Map<String, Object> frame = new LinkedHashMap<String, Object>();
         frame.put("v", Long.valueOf(1));
         frame.put("type", type);
+        if ("lobbies.read".equals(type) || "lobbies.result".equals(type)
+                || "connection.approve".equals(type) || "connection.result".equals(type)
+                || "game.status".equals(type) || "game.status.result".equals(type)) {
+            frame.put("request_id", opaqueID());
+        }
+        if ("game.status".equals(type)) {
+            frame.put("state", "disconnected");
+        }
+        if ("lobbies.result".equals(type)) {
+            frame.put("data", new LinkedHashMap<String, Object>());
+        }
         return frame;
+    }
+
+    private static String opaqueID() {
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
     }
 
     private static boolean rejectsFrame(byte[] bytes) {

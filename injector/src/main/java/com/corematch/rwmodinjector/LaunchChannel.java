@@ -10,7 +10,12 @@ import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.Base64;
 
 /**
  * Strict length-prefixed JSON framing for the per-launch desktop channel.
@@ -19,6 +24,9 @@ public final class LaunchChannel {
 
     public static final int MAX_FRAME_BYTES = 4096;
     public static final int MAX_LOBBIES_RESULT_BYTES = 65536;
+    private static final Pattern LOBBY_ID = Pattern.compile("[a-z0-9][a-z0-9_-]{0,63}");
+    private static final Pattern DNS_LABEL = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
+    private static final Pattern ERROR_CODE = Pattern.compile("rw_[a-z0-9_]+");
 
     private LaunchChannel() {
     }
@@ -86,6 +94,176 @@ public final class LaunchChannel {
         if (!(version instanceof Long) || ((Long) version).longValue() != 1L
                 || !(type instanceof String) || ((String) type).isEmpty()) {
             throw new IOException("invalid launch channel envelope");
+        }
+        validateMessage(frame, (String) type);
+    }
+
+    private static void validateMessage(Map<String, Object> frame, String type) throws IOException {
+        Set<String> required = new HashSet<String>(Arrays.asList("v", "type"));
+        Set<String> optional = new HashSet<String>();
+        switch (type) {
+            case "bootstrap":
+                required.addAll(Arrays.asList("port", "launch_id", "secret"));
+                break;
+            case "launch.authenticate":
+                required.addAll(Arrays.asList("launch_id", "secret"));
+                break;
+            case "launch.ready":
+                break;
+            case "lobbies.read":
+                required.add("request_id");
+                break;
+            case "lobbies.result":
+                required.add("request_id");
+                optional.addAll(Arrays.asList("data", "error"));
+                break;
+            case "connection.approve":
+                required.addAll(Arrays.asList(
+                        "request_id", "attempt_id", "challenge", "lobby_id", "host", "port"));
+                optional.add("previous_attempt_id");
+                break;
+            case "connection.result":
+                required.add("request_id");
+                optional.add("error");
+                break;
+            case "game.status":
+                required.addAll(Arrays.asList("request_id", "state"));
+                optional.add("attempt_id");
+                break;
+            case "game.status.result":
+                required.add("request_id");
+                optional.add("error");
+                break;
+            case "connection.retry":
+                required.addAll(Arrays.asList("attempt_id", "lobby_id", "host", "port"));
+                break;
+            default:
+                throw new IOException("unknown launch channel message type");
+        }
+
+        for (String key : frame.keySet()) {
+            if (!required.contains(key) && !optional.contains(key)) {
+                throw new IOException("unknown launch channel property");
+            }
+        }
+        for (String key : required) {
+            if (!frame.containsKey(key)) {
+                throw new IOException("missing launch channel property");
+            }
+        }
+        if (frame.containsKey("data") == frame.containsKey("error")
+                && "lobbies.result".equals(type)) {
+            throw new IOException("lobbies.result requires exactly one of data or error");
+        }
+        if (frame.containsKey("error") && (!(frame.get("error") instanceof String)
+                || !ERROR_CODE.matcher((String) frame.get("error")).matches())) {
+            throw new IOException("invalid launch channel error code");
+        }
+        if (frame.containsKey("data") && !(frame.get("data") instanceof Map)) {
+            throw new IOException("invalid lobby result data");
+        }
+
+        switch (type) {
+            case "bootstrap":
+                requirePort(frame.get("port"));
+                requireOpaque(frame, "launch_id");
+                requireOpaque(frame, "secret");
+                break;
+            case "launch.authenticate":
+                requireOpaque(frame, "launch_id");
+                requireOpaque(frame, "secret");
+                break;
+            case "lobbies.read":
+            case "lobbies.result":
+            case "connection.result":
+            case "game.status.result":
+                requireOpaque(frame, "request_id");
+                break;
+            case "connection.approve":
+                requireOpaque(frame, "request_id");
+                requireOpaque(frame, "attempt_id");
+                requireOpaque(frame, "challenge");
+                requireLobbyID(frame.get("lobby_id"));
+                requireHost(frame.get("host"));
+                requirePort(frame.get("port"));
+                if (frame.containsKey("previous_attempt_id")) {
+                    requireOpaque(frame, "previous_attempt_id");
+                }
+                break;
+            case "game.status":
+                requireOpaque(frame, "request_id");
+                Object state = frame.get("state");
+                if (!("connected".equals(state) || "disconnected".equals(state)
+                        || "failed".equals(state))) {
+                    throw new IOException("invalid game status state");
+                }
+                if (frame.containsKey("attempt_id")) {
+                    requireOpaque(frame, "attempt_id");
+                }
+                break;
+            case "connection.retry":
+                requireOpaque(frame, "attempt_id");
+                requireLobbyID(frame.get("lobby_id"));
+                requireHost(frame.get("host"));
+                requirePort(frame.get("port"));
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static void requireOpaque(Map<String, Object> frame, String key) throws IOException {
+        Object value = frame.get(key);
+        if (!(value instanceof String) || !isCanonicalOpaque((String) value)) {
+            throw new IOException("invalid launch channel correlation");
+        }
+    }
+
+    private static boolean isCanonicalOpaque(String value) {
+        if (value.length() != 43) {
+            return false;
+        }
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(value);
+            return decoded.length == 32
+                    && Base64.getUrlEncoder().withoutPadding().encodeToString(decoded).equals(value);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static void requirePort(Object value) throws IOException {
+        if (!(value instanceof Long) || ((Long) value).longValue() < 1L
+                || ((Long) value).longValue() > 65535L) {
+            throw new IOException("invalid launch channel port");
+        }
+    }
+
+    private static void requireLobbyID(Object value) throws IOException {
+        if (!(value instanceof String) || !LOBBY_ID.matcher((String) value).matches()) {
+            throw new IOException("invalid launch channel lobby id");
+        }
+    }
+
+    private static void requireHost(Object value) throws IOException {
+        if (!(value instanceof String)) {
+            throw new IOException("invalid launch channel host");
+        }
+        String host = (String) value;
+        if (host.length() > 253 || !host.equals(host.toLowerCase(java.util.Locale.ROOT))
+                || host.indexOf('.') < 1 || host.endsWith(".")
+                || host.endsWith(".local") || host.endsWith(".localhost")) {
+            throw new IOException("invalid launch channel host");
+        }
+        String[] labels = host.split("\\.", -1);
+        for (String label : labels) {
+            if (!DNS_LABEL.matcher(label).matches()) {
+                throw new IOException("invalid launch channel host");
+            }
+        }
+        String tld = labels[labels.length - 1];
+        if (!tld.matches(".*[a-z].*") || "localhost".equals(tld)) {
+            throw new IOException("invalid launch channel host");
         }
     }
 
