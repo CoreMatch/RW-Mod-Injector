@@ -72,6 +72,11 @@ public final class NativeLobbyRefresh {
         refresh.refresh(render);
     }
 
+    static NativeLobbyRows.Selection select(Object row) {
+        NativeLobbyRefresh refresh = active;
+        return refresh == null ? null : refresh.publisher.select(row);
+    }
+
     private void refresh(Runnable render) {
         ScriptEngine ui = ScriptEngine.getInstance();
         Object page = page(ui);

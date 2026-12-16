@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Test-only agent; it is not included in the shipped injector. */
 public final class ArenaNativeUiProbe {
     private static final AtomicInteger requests = new AtomicInteger();
+    private static final AtomicInteger connections = new AtomicInteger();
     private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
             + "\"host\":\"lobby.example.invalid\",\"port\":5123,\"players\":3,"
             + "\"capacity\":10,\"game_version\":176}";
@@ -26,6 +27,12 @@ public final class ArenaNativeUiProbe {
 
     public static void premain(String args, Instrumentation instrumentation) {
         try {
+            NativeLobbyJoin.install(instrumentation, (snapshot, row) -> {
+                check(snapshot.rows.contains(row) && row.id.equals("mca-a") && row.port == 5123,
+                        "native connector lost the confirmed row");
+                check(connections.incrementAndGet() == 1, "confirmed row connected twice");
+                throw new IOException("fixture failure");
+            });
             NativeLobbyRefresh.install(instrumentation, ArenaNativeUiProbe::loadFixture);
         } catch (Exception e) {
             fail(e);
@@ -89,13 +96,14 @@ public final class ArenaNativeUiProbe {
                 Element first = list.findByClassName("realServerRow");
                 ui.processScript(first.getAttribute("onclick"));
                 ElementDocument dialog = root.getAlertOrPopup();
-                check(dialog != null && dialog.getInnerRML().contains("lobby.example.invalid:5123")
+                check(dialog != null && dialog.getInnerRML().contains("Alpha")
                         && dialog.getInnerRML().contains("joinServerWithId"),
                         "original Join confirmation did not target the first sorted row");
-                root.closePopup();
-                insertLanFixture();
-                ui.processScript(root.getElementById("refreshButton").getAttribute("onclick"));
-                ui.addRunnableToQueue(() -> assertRendered(ui, 2));
+                check(connections.get() == 0, "selecting a row connected without confirmation");
+                String join = dialog.getElementById("button_1").getAttribute("onclick");
+                check(join.contains("arena-join-"), "Arena Join action did not retain its origin");
+                ui.processScript(join);
+                ui.addRunnableToQueue(() -> afterJoin(ui, join, false));
             } else if (request == 2) {
                 check(rows.contains("4\\10") && !rows.contains("Zulu") && rows.contains("LocalFixture")
                         && rows.indexOf("LocalFixture") < rows.indexOf("Alpha"),
@@ -112,6 +120,30 @@ public final class ArenaNativeUiProbe {
                 System.out.println("PASS: native Arena publication, stock LAN order, Join, and failure refresh");
                 System.exit(0);
             }
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    private static void afterJoin(ScriptEngine ui, String join, boolean replay) {
+        try {
+            Root root = ui.getRoot();
+            ElementDocument popup = root.getAlertOrPopup();
+            String expected = replay ? "Arena lobby selection expired" : "Arena connection failed";
+            if (popup == null || !popup.getInnerRML().contains(expected)) {
+                ui.addRunnableToQueue(() -> afterJoin(ui, join, replay));
+                return;
+            }
+            check(connections.get() == 1, "confirmed Join did not reach the worker");
+            root.closePopup();
+            if (!replay) {
+                ui.processScript(join);
+                ui.addRunnableToQueue(() -> afterJoin(ui, join, true));
+                return;
+            }
+            insertLanFixture();
+            ui.processScript(root.getElementById("refreshButton").getAttribute("onclick"));
+            ui.addRunnableToQueue(() -> assertRendered(ui, 2));
         } catch (Throwable e) {
             fail(e);
         }

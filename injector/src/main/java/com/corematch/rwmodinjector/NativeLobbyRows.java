@@ -27,6 +27,7 @@ final class NativeLobbyRows {
     private final Field open;
     private final Field lan;
     private List<Object> managed = Collections.emptyList();
+    private volatile LobbySnapshot published;
 
     NativeLobbyRows(ClassLoader loader) throws ReflectiveOperationException {
         Class<?> state = Class.forName(NETWORK + "ad", false, loader);
@@ -80,8 +81,31 @@ final class NativeLobbyRows {
             }
             managed = valid ? replacement : Collections.emptyList();
             rows.addAll(managed);
+            published = valid ? snapshot : null;
             error.set(state, valid ? null : RETRY_HINT);
             return valid;
+        }
+    }
+
+    Selection select(Object nativeRow) {
+        int index = managed.indexOf(nativeRow);
+        LobbySnapshot snapshot = published;
+        return index < 0 || snapshot == null ? null : new Selection(this, snapshot, snapshot.rows.get(index));
+    }
+
+    static final class Selection {
+        private final NativeLobbyRows source;
+        final LobbySnapshot snapshot;
+        final LobbySnapshot.Row row;
+
+        Selection(NativeLobbyRows source, LobbySnapshot snapshot, LobbySnapshot.Row row) {
+            this.source = source;
+            this.snapshot = snapshot;
+            this.row = row;
+        }
+
+        boolean isCurrent() {
+            return source.published == snapshot && snapshot.expiresAt.isAfter(Instant.now());
         }
     }
 
