@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 && ( $# != 2 || $2 != --ui ) ]]; then
-  echo "Usage: bash $0 <Rusted Warfare Linux installation> [--ui]" >&2
+if [[ $# != 1 && ( $# != 2 || ( $2 != --ui && $2 != --launch ) ) ]]; then
+  echo "Usage: bash $0 <Rusted Warfare Linux installation> [--ui|--launch]" >&2
   exit 2
 fi
 
@@ -28,6 +28,14 @@ fi
 
 asm="${ASM_JAR:-$HOME/.m2/repository/org/ow2/asm/asm/9.7/asm-9.7.jar}"
 asm="$(realpath -- "$asm")"
+if [[ $2 == --launch ]]; then
+  bash "$root/injector/build.sh" "$game" "$asm"
+  agent="$root/injector/build/rw-mod-injector.jar"
+  javac --release 8 -Xlint:-options -cp "$agent" -d "$work" "$sources/ArenaLaunchProbe.java"
+  "$game/jvm-linux/bin/java" -cp "$work:$classpath:$agent" \
+    com.corematch.rwmodinjector.ArenaLaunchProbe "$agent" "$work/entered-main"
+  exit
+fi
 mkdir -p "$work/classes" "$work/game" "$work/home"
 javac --release 8 -Xlint:-options -cp "$classpath:$asm" -d "$work/classes" \
   "$sources/ArenaNativeUiProbe.java" "$main/NativeLobbyRefresh.java" "$main/NativeLobbyRows.java" \

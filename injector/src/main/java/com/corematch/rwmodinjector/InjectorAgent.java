@@ -14,15 +14,33 @@ import java.lang.instrument.Instrumentation;
  * rw-mod-injector.properties).
  */
 public final class InjectorAgent {
+    private static final String ARENA_ENHANCED = "arena-enhanced";
 
     private InjectorAgent() {
     }
 
     public static void premain(String args, Instrumentation inst) {
+        if (ARENA_ENHANCED.equals(args)) {
+            try {
+                Config config = Config.load(null);
+                ChatHookTransformer.install(inst, false);
+                ArenaRuntime.start(inst);
+                Core.init(config);
+            } catch (Throwable failure) {
+                // Bootstrap and protocol errors must not expose frame contents.
+                System.err.println("[RW-Mod-Injector] Enhanced startup failed. Retry from Arena or launch Original.");
+                System.exit(1);
+            }
+            return;
+        }
         boot(args, inst, false);
     }
 
     public static void agentmain(String args, Instrumentation inst) {
+        if (ARENA_ENHANCED.equals(args)) {
+            System.err.println("[RW-Mod-Injector] Enhanced mode requires startup from Arena.");
+            return;
+        }
         boot(args, inst, true);
     }
 
