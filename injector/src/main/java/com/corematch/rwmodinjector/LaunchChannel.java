@@ -32,13 +32,21 @@ public final class LaunchChannel {
     }
 
     public static Map<String, Object> readFrame(InputStream input) throws IOException {
+        return readFrame(input, false);
+    }
+
+    static Map<String, Object> readGameFrame(InputStream input) throws IOException {
+        return readFrame(input, true);
+    }
+
+    private static Map<String, Object> readFrame(InputStream input, boolean game) throws IOException {
         byte[] header = new byte[4];
         readFully(input, header, "frame header");
         long length = ((long) (header[0] & 0xff) << 24)
                 | ((long) (header[1] & 0xff) << 16)
                 | ((long) (header[2] & 0xff) << 8)
                 | (long) (header[3] & 0xff);
-        if (length == 0 || length > MAX_LOBBIES_RESULT_BYTES) {
+        if (length == 0 || length > (game ? MAX_FRAME_BYTES : MAX_LOBBIES_RESULT_BYTES)) {
             throw new IOException("invalid launch channel frame length");
         }
 
@@ -48,8 +56,8 @@ public final class LaunchChannel {
         Map<String, Object> frame;
         try {
             frame = Json.asObject(Json.parse(text));
-            validateEnvelope(frame);
-        } catch (IllegalArgumentException e) {
+            validateEnvelope(frame, game);
+        } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
             // Parser errors can contain input from the bootstrap, including the secret.
             throw new IOException("invalid launch channel JSON frame");
         }
@@ -60,9 +68,17 @@ public final class LaunchChannel {
     }
 
     public static void writeFrame(OutputStream output, Map<String, Object> frame) throws IOException {
+        writeFrame(output, frame, false);
+    }
+
+    static void writeGameFrame(OutputStream output, Map<String, Object> frame) throws IOException {
+        writeFrame(output, frame, true);
+    }
+
+    private static void writeFrame(OutputStream output, Map<String, Object> frame, boolean game) throws IOException {
         byte[] payload;
         try {
-            validateEnvelope(frame);
+            validateEnvelope(frame, game);
             CharsetEncoder encoder = StandardCharsets.UTF_8.newEncoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -112,14 +128,67 @@ public final class LaunchChannel {
         }
     }
 
-    private static void validateEnvelope(Map<String, Object> frame) throws IOException {
+    private static void validateEnvelope(Map<String, Object> frame, boolean game) throws IOException {
         Object version = frame.get("v");
         Object type = frame.get("type");
         if (!(version instanceof Long) || ((Long) version).longValue() != 1L
                 || !(type instanceof String) || ((String) type).isEmpty()) {
             throw new IOException("invalid launch channel envelope");
         }
-        validateMessage(frame, (String) type);
+        if (game) {
+            validateGameMessage(frame, (String) type);
+        } else {
+            validateMessage(frame, (String) type);
+        }
+    }
+
+    private static void validateGameMessage(Map<String, Object> frame, String type) throws IOException {
+        switch (type) {
+            case "hello":
+                requireGameFields(frame, frame.containsKey("previous_attempt_id")
+                        ? new String[] {"lobby_id", "host", "port", "previous_attempt_id"}
+                        : new String[] {"lobby_id", "host", "port"});
+                requireLobbyID(frame.get("lobby_id"));
+                requireHost(frame.get("host"));
+                requirePort(frame.get("port"));
+                if (frame.containsKey("previous_attempt_id")) {
+                    requireOpaque(frame, "previous_attempt_id");
+                }
+                break;
+            case "challenge":
+                requireGameFields(frame, "attempt_id", "challenge", "expires_at");
+                requireOpaque(frame, "attempt_id");
+                requireOpaque(frame, "challenge");
+                if (!(frame.get("expires_at") instanceof String)) {
+                    throw new IOException("invalid challenge expiration");
+                }
+                break;
+            case "ready":
+                requireGameFields(frame, "attempt_id", "transfer_ports");
+                requireOpaque(frame, "attempt_id");
+                java.util.List<Object> ports = Json.asArray(frame.get("transfer_ports"));
+                if (ports.size() > 64 || new HashSet<Object>(ports).size() != ports.size()) {
+                    throw new IOException("invalid transfer ports");
+                }
+                for (Object port : ports) {
+                    requirePort(port);
+                }
+                break;
+            case "error":
+                requireGameFields(frame, "code");
+                if (!(frame.get("code") instanceof String) || !ERROR_CODE.matcher((String) frame.get("code")).matches()) {
+                    throw new IOException("invalid game control error");
+                }
+                break;
+            default:
+                throw new IOException("unknown game control message type");
+        }
+    }
+
+    private static void requireGameFields(Map<String, Object> frame, String... fields) throws IOException {
+        if (frame.size() != fields.length + 2 || !frame.keySet().containsAll(Arrays.asList(fields))) {
+            throw new IOException("invalid game control message fields");
+        }
     }
 
     private static void validateMessage(Map<String, Object> frame, String type) throws IOException {

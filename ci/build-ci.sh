@@ -60,9 +60,18 @@ EOF
 jar cfm "$BUILD/ci-rw-mod-injector.jar" "$BUILD/ci-manifest.txt" -C "$CLASSES" .
 
 # 5. 运行不依赖游戏引擎的纯逻辑自测
+TESTS="$ROOT/injector/src/test/java/com/corematch/rwmodinjector"
 javac --release 8 -Xlint:-options \
   -cp "$CLASSES" \
-  -d "$CLASSES" "$ROOT/injector/src/test/java/com/corematch/rwmodinjector/SelfTest.java"
-java -cp "$CLASSES" com.corematch.rwmodinjector.SelfTest
+  -d "$CLASSES" "$TESTS/SelfTest.java" "$TESTS/ArenaGameTlsTest.java"
+test_java="${RW_TEST_JAVA:-java}"
+"$test_java" -cp "$CLASSES" com.corematch.rwmodinjector.SelfTest
+
+tls_fixture="$(mktemp -d)"
+trap 'rm -rf -- "$tls_fixture"' EXIT
+keytool -genkeypair -noprompt -alias fixture -storetype JKS -keystore "$tls_fixture/test.jks" \
+  -storepass test-only -keypass test-only -validity 2 -keyalg RSA -keysize 2048 \
+  -dname 'CN=arena.example.invalid' -ext 'SAN=dns:arena.example.invalid'
+"$test_java" -cp "$CLASSES" com.corematch.rwmodinjector.ArenaGameTlsTest "$tls_fixture/test.jks"
 
 echo "OK: $BUILD/ci-rw-mod-injector.jar (CI build against stubs)"

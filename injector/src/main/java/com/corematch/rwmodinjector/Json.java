@@ -24,7 +24,7 @@ public final class Json {
     public static Object parse(String text) {
         Json p = new Json(text);
         p.ws();
-        Object v = p.value();
+        Object v = p.value(0);
         p.ws();
         if (p.i != p.s.length()) {
             throw new IllegalArgumentException("trailing JSON content at " + p.i);
@@ -143,16 +143,19 @@ public final class Json {
         return v == null ? "null" : v.getClass().getSimpleName();
     }
 
-    private Object value() {
+    private Object value(int depth) {
+        if (depth > 64) {
+            throw new IllegalArgumentException("JSON nesting limit exceeded");
+        }
         if (i >= s.length()) {
             throw new IllegalArgumentException("unexpected end of JSON");
         }
         char c = s.charAt(i);
         switch (c) {
             case '{':
-                return object();
+                return object(depth);
             case '[':
-                return array();
+                return array(depth);
             case '"':
                 return string();
             case 't':
@@ -169,7 +172,7 @@ public final class Json {
         }
     }
 
-    private Map<String, Object> object() {
+    private Map<String, Object> object(int depth) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         i++; // {
         ws();
@@ -189,7 +192,7 @@ public final class Json {
             if (m.containsKey(key)) {
                 throw new IllegalArgumentException("duplicate JSON property '" + key + "'");
             }
-            m.put(key, value());
+            m.put(key, value(depth + 1));
             ws();
             char c = s.charAt(i);
             if (c == ',') {
@@ -204,7 +207,7 @@ public final class Json {
         }
     }
 
-    private List<Object> array() {
+    private List<Object> array(int depth) {
         List<Object> list = new ArrayList<Object>();
         i++; // [
         ws();
@@ -214,7 +217,7 @@ public final class Json {
         }
         while (true) {
             ws();
-            list.add(value());
+            list.add(value(depth + 1));
             ws();
             char c = s.charAt(i);
             if (c == ',') {
@@ -342,7 +345,7 @@ public final class Json {
     }
 
     private void ws() {
-        while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+        while (i < s.length() && " \t\r\n".indexOf(s.charAt(i)) >= 0) {
             i++;
         }
     }
