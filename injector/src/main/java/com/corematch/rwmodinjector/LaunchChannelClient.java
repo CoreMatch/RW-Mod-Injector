@@ -1,7 +1,10 @@
 package com.corematch.rwmodinjector;
 
+import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -11,7 +14,12 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Authenticated connection from one enhanced game process to its Arena launch.
@@ -26,9 +34,14 @@ public final class LaunchChannelClient implements AutoCloseable {
     }
 
     private final Socket socket;
+    private final AtomicReference<Pending> pending = new AtomicReference<Pending>();
+    private volatile Consumer<Map<String, Object>> retry;
 
     private LaunchChannelClient(Socket socket) {
         this.socket = socket;
+        Thread reader = new Thread(this::readMessages, "Arena launch channel");
+        reader.setDaemon(true);
+        reader.start();
     }
 
     public static LaunchChannelClient connect(
@@ -51,7 +64,7 @@ public final class LaunchChannelClient implements AutoCloseable {
             authenticate.put("secret", bootstrap.secret);
             LaunchChannel.writeFrame(socket.getOutputStream(), authenticate);
 
-            Map<String, Object> response = readBefore(socket, deadline);
+            Map<String, Object> response = readBefore(socket, socket.getInputStream(), deadline);
             if (!"launch.ready".equals(response.get("type"))) {
                 throw new IOException("desktop rejected launch channel authentication");
             }
@@ -81,23 +94,86 @@ public final class LaunchChannelClient implements AutoCloseable {
         String requestId = Base64.getUrlEncoder().withoutPadding().encodeToString(nonce);
         Map<String, Object> request = new LinkedHashMap<String, Object>(message);
         request.put("request_id", requestId);
+        Pending waiting = new Pending(responseType, requestId);
+        pending.set(waiting);
         try {
             LaunchChannel.writeFrame(socket.getOutputStream(), request);
-            Map<String, Object> response = readBefore(socket, deadline);
-            if (!responseType.equals(response.get("type"))
-                    || !requestId.equals(response.get("request_id"))) {
-                throw new IOException("unexpected launch channel response");
-            }
-            return response;
+            return waiting.response.get(remainingMillis(deadline), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException e) {
+            Throwable failure = e.getCause();
+            throw failure instanceof IOException ? (IOException) failure : new IOException("launch channel closed", failure);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            IOException interrupted = new IOException("launch channel request interrupted", e);
+            closeAfterFailure(socket, interrupted);
+            throw interrupted;
+        } catch (TimeoutException e) {
+            IOException timeout = new SocketTimeoutException("launch channel deadline exceeded");
+            closeAfterFailure(socket, timeout);
+            throw timeout;
         } catch (IOException e) {
             closeAfterFailure(socket, e);
             throw e;
+        } finally {
+            pending.compareAndSet(waiting, null);
         }
     }
 
-    private static Map<String, Object> readBefore(Socket socket, long deadline) throws IOException {
+    // The receiver must enqueue work; it must not issue a request on this reader thread.
+    void onRetry(Consumer<Map<String, Object>> receiver) {
+        retry = receiver;
+    }
+
+    private void readMessages() {
+        try {
+            PushbackInputStream input = new PushbackInputStream(socket.getInputStream(), 1);
+            for (;;) {
+                socket.setSoTimeout(0);
+                int first = input.read();
+                if (first < 0) {
+                    throw new EOFException("launch channel closed");
+                }
+                input.unread(first);
+                Map<String, Object> response = readBefore(socket, input, System.nanoTime() + BUDGET_NANOS);
+                if ("connection.retry".equals(response.get("type"))) {
+                    Consumer<Map<String, Object>> receiver = retry;
+                    if (receiver == null) {
+                        throw new IOException("unexpected launch retry");
+                    }
+                    receiver.accept(response);
+                    continue;
+                }
+                Pending waiting = pending.get();
+                if (waiting == null || !waiting.type.equals(response.get("type"))
+                        || !waiting.id.equals(response.get("request_id"))
+                        || !waiting.response.complete(response)) {
+                    throw new IOException("unexpected launch channel response");
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            IOException failure = e instanceof IOException ? (IOException) e : new IOException("launch channel failed", e);
+            closeAfterFailure(socket, failure);
+            Pending waiting = pending.get();
+            if (waiting != null) {
+                waiting.response.completeExceptionally(failure);
+            }
+        }
+    }
+
+    private static final class Pending {
+        final String type;
+        final String id;
+        final CompletableFuture<Map<String, Object>> response = new CompletableFuture<>();
+
+        Pending(String type, String id) {
+            this.type = type;
+            this.id = id;
+        }
+    }
+
+    private static Map<String, Object> readBefore(Socket socket, InputStream input, long deadline) throws IOException {
         // A fresh socket timeout per read alone would let partial frames extend the deadline.
-        return LaunchChannel.readFrame(new FilterInputStream(socket.getInputStream()) {
+        return LaunchChannel.readFrame(new FilterInputStream(input) {
             @Override
             public int read() throws IOException {
                 socket.setSoTimeout(remainingMillis(deadline));

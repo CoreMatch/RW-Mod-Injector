@@ -10,6 +10,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -221,6 +223,9 @@ public final class SelfTest {
         AtomicReference<Throwable> serverFailure = new AtomicReference<Throwable>();
         AtomicReference<Boolean> authenticated = new AtomicReference<Boolean>(false);
         AtomicReference<Boolean> receivedRequest = new AtomicReference<Boolean>(false);
+        AtomicReference<Map<String, Object>> receivedRetry = new AtomicReference<>();
+        CountDownLatch receiverReady = new CountDownLatch(1);
+        CountDownLatch retryReceived = new CountDownLatch(1);
         try {
             server = new ServerSocket(0, 1,
                     java.net.InetAddress.getByAddress(new byte[] {127, 0, 0, 1}));
@@ -246,6 +251,15 @@ public final class SelfTest {
                                     && launchId.equals(auth.get("launch_id"))
                                     && secret.equals(auth.get("secret")));
                     LaunchChannel.writeFrame(socket.getOutputStream(), channelFrame("launch.ready"));
+                    if (!receiverReady.await(5, TimeUnit.SECONDS)) {
+                        throw new IOException("retry receiver was not installed");
+                    }
+                    Map<String, Object> retry = channelFrame("connection.retry");
+                    retry.put("attempt_id", launchId);
+                    retry.put("lobby_id", "mca-fixture");
+                    retry.put("host", "arena.example.invalid");
+                    retry.put("port", 5123L);
+                    LaunchChannel.writeFrame(socket.getOutputStream(), retry);
                     Map<String, Object> request = LaunchChannel.readFrame(socket.getInputStream());
                     receivedRequest.set("lobbies.read".equals(request.get("type")));
                     Map<String, Object> response = channelFrame("lobbies.result");
@@ -276,6 +290,13 @@ public final class SelfTest {
             final boolean[] hooksVerified = {false};
             client = LaunchChannelClient.connect(bootstrap, () -> hooksVerified[0] = true);
             check(hooksVerified[0], "LaunchChannelClient checks hook readiness before connect");
+            client.onRetry(frame -> {
+                receivedRetry.set(frame);
+                retryReceived.countDown();
+            });
+            receiverReady.countDown();
+            check(retryReceived.await(2, TimeUnit.SECONDS) && launchId.equals(receivedRetry.get().get("attempt_id")),
+                    "LaunchChannelClient receives a correlated retry while idle");
             Map<String, Object> response = client.request(channelFrame("lobbies.read"));
             check("lobbies.result".equals(response.get("type")),
                     "LaunchChannelClient accepts typed desktop responses");
