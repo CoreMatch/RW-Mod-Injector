@@ -4,11 +4,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Minimal dependency-free JSON parser and serializer for control-plane data.
  */
 public final class Json {
+
+    private static final Pattern NUMBER = Pattern.compile(
+            "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
 
     private final String s;
     private int i;
@@ -40,7 +44,11 @@ public final class Json {
         } else if (value instanceof String) {
             writeString(out, (String) value);
         } else if (value instanceof Number || value instanceof Boolean) {
-            out.append(value);
+            String scalar = value.toString();
+            if (value instanceof Number && !NUMBER.matcher(scalar).matches()) {
+                throw new IllegalArgumentException("invalid JSON number: " + scalar);
+            }
+            out.append(scalar);
         } else if (value instanceof Map) {
             out.append('{');
             boolean first = true;
@@ -228,6 +236,9 @@ public final class Json {
         i++;
         StringBuilder sb = new StringBuilder();
         while (true) {
+            if (i >= s.length()) {
+                throw new IllegalArgumentException("unterminated JSON string");
+            }
             char c = s.charAt(i++);
             if (c == '"') {
                 return sb.toString();
@@ -243,30 +254,77 @@ public final class Json {
                     case 'n': sb.append('\n'); break;
                     case 'r': sb.append('\r'); break;
                     case 't': sb.append('\t'); break;
-                    case 'u':
-                        sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
-                        i += 4;
+                    case 'u': {
+                        char decoded = unicodeEscape();
+                        if (Character.isHighSurrogate(decoded)) {
+                            if (i + 2 > s.length() || s.charAt(i) != '\\' || s.charAt(i + 1) != 'u') {
+                                throw new IllegalArgumentException("unpaired high surrogate in JSON string");
+                            }
+                            i += 2;
+                            char low = unicodeEscape();
+                            if (!Character.isLowSurrogate(low)) {
+                                throw new IllegalArgumentException("invalid surrogate pair in JSON string");
+                            }
+                            sb.append(decoded).append(low);
+                        } else if (Character.isLowSurrogate(decoded)) {
+                            throw new IllegalArgumentException("unpaired low surrogate in JSON string");
+                        } else {
+                            sb.append(decoded);
+                        }
                         break;
+                    }
                     default:
                         throw new IllegalArgumentException("bad escape at " + i);
                 }
             } else {
-                sb.append(c);
+                if (c < 0x20) {
+                    throw new IllegalArgumentException("invalid character in JSON string at " + (i - 1));
+                }
+                if (Character.isHighSurrogate(c)) {
+                    if (i >= s.length() || !Character.isLowSurrogate(s.charAt(i))) {
+                        throw new IllegalArgumentException("unpaired high surrogate in JSON string");
+                    }
+                    sb.append(c).append(s.charAt(i++));
+                } else if (Character.isLowSurrogate(c)) {
+                    throw new IllegalArgumentException("unpaired low surrogate in JSON string");
+                } else {
+                    sb.append(c);
+                }
             }
+        }
+    }
+
+    private char unicodeEscape() {
+        if (i + 4 > s.length()) {
+            throw new IllegalArgumentException("incomplete Unicode escape");
+        }
+        try {
+            char decoded = (char) Integer.parseInt(s.substring(i, i + 4), 16);
+            i += 4;
+            return decoded;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("invalid Unicode escape at " + i);
         }
     }
 
     private Object number() {
         int start = i;
-        while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) {
+        while (i < s.length() && ",]} \t\r\n".indexOf(s.charAt(i)) < 0) {
             i++;
         }
         String num = s.substring(start, i);
+        if (!NUMBER.matcher(num).matches()) {
+            throw new IllegalArgumentException("bad number '" + num + "' at " + start);
+        }
         try {
             if (num.indexOf('.') < 0 && num.indexOf('e') < 0 && num.indexOf('E') < 0) {
                 return Long.valueOf(num);
             }
-            return (long) Double.parseDouble(num);
+            double parsed = Double.parseDouble(num);
+            if (Double.isInfinite(parsed) || Double.isNaN(parsed)) {
+                throw new NumberFormatException("number out of range");
+            }
+            return Double.valueOf(parsed);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("bad number '" + num + "' at " + start);
         }

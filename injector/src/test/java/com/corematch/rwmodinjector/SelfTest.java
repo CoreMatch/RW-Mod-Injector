@@ -1,11 +1,15 @@
 package com.corematch.rwmodinjector;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * CI 自测试 (零依赖, 纯逻辑面): Json 解析 / 清单解析 / 失败文案分类.
+ * CI 自测试 (零依赖, 纯逻辑面): JSON 通道 / 清单解析 / 失败文案分类.
  *
  * 不触碰引擎桩 —— 这些路径在真实客户端里由 E2E 演练覆盖 (设计 §8/§11),
  * 这里只锁纯函数行为, 防止回归. 任一断言失败即非零退出.
@@ -16,6 +20,7 @@ public final class SelfTest {
 
     public static void main(String[] args) {
         jsonBasics();
+        launchChannelFrames();
         manifestParse();
         failureClassification();
         if (failures > 0) {
@@ -45,7 +50,7 @@ public final class SelfTest {
         check("a\"b\u4e2d".equals(Json.asString(esc.get("s"))), "Json escapes");
 
         Map<String, Object> value = new LinkedHashMap<String, Object>();
-        value.put("text", "quote \" slash \\ newline\n tab\t control\u0001 中文");
+        value.put("text", "quote \" slash \\ newline\n tab\t control\u0001 中文 😀");
         value.put("items", java.util.Arrays.asList(Boolean.TRUE, 7L, null));
         String encoded = Json.stringify(value);
         Map<String, Object> decoded = Json.asObject(Json.parse(encoded));
@@ -57,10 +62,121 @@ public final class SelfTest {
         check(rejectsJson("{\"a\":1,\"a\":2}"), "Json rejects duplicate properties");
         check(rejectsJson("{\"outer\":{\"a\":1,\"a\":2}}"),
                 "Json rejects nested duplicate properties");
+        check(rejectsJson("{\"a\":01}"), "Json rejects leading-zero numbers");
+        check(rejectsJson("{\"a\":1.}"), "Json rejects incomplete fraction");
+        check(rejectsJson("{\"a\":\"raw\nline\"}"), "Json rejects raw control characters");
+        check(rejectsJson("{\"a\":\"\\uD800\"}"), "Json rejects unpaired escaped surrogate");
+        check(rejectsStringify(Double.valueOf(Double.NaN)), "Json rejects non-finite numbers");
         check(rejectsStringify(new Object()), "Json rejects unsupported values");
         Map<Object, Object> invalidKey = new LinkedHashMap<Object, Object>();
         invalidKey.put(Integer.valueOf(1), "value");
         check(rejectsStringify(invalidKey), "Json rejects non-string object keys");
+    }
+
+    private static void launchChannelFrames() {
+        Map<String, Object> frame = channelFrame("game.status");
+        frame.put("request_id", "request-1");
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        try {
+            LaunchChannel.writeFrame(encoded, frame);
+            byte[] bytes = encoded.toByteArray();
+            int payloadLength = bytes.length - 4;
+            check((bytes[0] & 0xff) == ((payloadLength >>> 24) & 0xff)
+                    && (bytes[1] & 0xff) == ((payloadLength >>> 16) & 0xff)
+                    && (bytes[2] & 0xff) == ((payloadLength >>> 8) & 0xff)
+                    && (bytes[3] & 0xff) == (payloadLength & 0xff),
+                    "LaunchChannel uses four-byte big-endian length");
+
+            InputStream oneByteAtATime = new ByteArrayInputStream(bytes) {
+                @Override
+                public synchronized int read(byte[] target, int offset, int length) {
+                    return super.read(target, offset, Math.min(length, 1));
+                }
+            };
+            Map<String, Object> decoded = LaunchChannel.readFrame(oneByteAtATime);
+            check("game.status".equals(decoded.get("type"))
+                    && "request-1".equals(decoded.get("request_id")),
+                    "LaunchChannel reads partial stream data");
+        } catch (IOException e) {
+            check(false, "LaunchChannel round trip: " + e);
+        }
+
+        check(rejectsFrame(new byte[] {0, 0, 0}), "LaunchChannel rejects truncated header");
+        check(rejectsFrame(new byte[] {0, 0, 0, 4, '{', '}'}),
+                "LaunchChannel rejects truncated payload");
+        check(rejectsFrame(new byte[] {0, 0, 0, 2, (byte) 0xc3, 0x28}),
+                "LaunchChannel rejects invalid UTF-8");
+        check(rejectsFrame(new byte[] {0, 0, 0, 0x10, 0x01}),
+                "LaunchChannel rejects oversized frame length");
+        check(rejectsFrame(frameBytes("{\"v\":1,\"type\":\"game.status\",\"type\":\"game.status\"}")),
+                "LaunchChannel rejects duplicate JSON properties");
+        check(rejectsFrame(frameBytes("{\"v\":2,\"type\":\"game.status\"}")),
+                "LaunchChannel rejects unsupported protocol version");
+
+        ByteArrayOutputStream largeResult = new ByteArrayOutputStream();
+        Map<String, Object> result = channelFrame("lobbies.result");
+        result.put("data", repeat('x', 5000));
+        try {
+            LaunchChannel.writeFrame(largeResult, result);
+            Map<String, Object> decoded = LaunchChannel.readFrame(
+                    new ByteArrayInputStream(largeResult.toByteArray()));
+            check(((String) decoded.get("data")).length() == 5000,
+                    "LaunchChannel permits bounded lobby result frames");
+        } catch (IOException e) {
+            check(false, "LaunchChannel lobby result frame: " + e);
+        }
+
+        Map<String, Object> oversizedRequest = channelFrame("game.status");
+        oversizedRequest.put("data", repeat('x', LaunchChannel.MAX_FRAME_BYTES));
+        try {
+            LaunchChannel.writeFrame(new ByteArrayOutputStream(), oversizedRequest);
+            check(false, "LaunchChannel rejects oversized ordinary frames");
+        } catch (IOException expected) {
+            check(true, "LaunchChannel rejects oversized ordinary frames");
+        }
+        Map<String, Object> malformedUnicode = channelFrame("game.status");
+        malformedUnicode.put("data", "\ud800");
+        try {
+            LaunchChannel.writeFrame(new ByteArrayOutputStream(), malformedUnicode);
+            check(false, "LaunchChannel rejects malformed Unicode");
+        } catch (IOException expected) {
+            check(true, "LaunchChannel rejects malformed Unicode");
+        }
+    }
+
+    private static Map<String, Object> channelFrame(String type) {
+        Map<String, Object> frame = new LinkedHashMap<String, Object>();
+        frame.put("v", Long.valueOf(1));
+        frame.put("type", type);
+        return frame;
+    }
+
+    private static boolean rejectsFrame(byte[] bytes) {
+        try {
+            LaunchChannel.readFrame(new ByteArrayInputStream(bytes));
+            return false;
+        } catch (IOException expected) {
+            return true;
+        }
+    }
+
+    private static byte[] frameBytes(String json) {
+        byte[] payload = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write((payload.length >>> 24) & 0xff);
+        frame.write((payload.length >>> 16) & 0xff);
+        frame.write((payload.length >>> 8) & 0xff);
+        frame.write(payload.length & 0xff);
+        frame.write(payload, 0, payload.length);
+        return frame.toByteArray();
+    }
+
+    private static String repeat(char value, int count) {
+        StringBuilder result = new StringBuilder(count);
+        for (int i = 0; i < count; i++) {
+            result.append(value);
+        }
+        return result.toString();
     }
 
     private static boolean rejectsJson(String text) {
