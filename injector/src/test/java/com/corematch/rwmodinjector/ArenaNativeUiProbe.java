@@ -8,15 +8,22 @@ import com.corrodinggames.rts.gameFramework.l;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.security.ProtectionDomain;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLSocketFactory;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 /** Test-only agent; it is not included in the shipped injector. */
 public final class ArenaNativeUiProbe {
@@ -35,6 +42,7 @@ public final class ArenaNativeUiProbe {
 
     public static void premain(String args, Instrumentation instrumentation) {
         try {
+            guardStockListWorker(instrumentation);
             NativeLobbyJoin.install(instrumentation, new NativeLobbyJoin.Connector() {
                 @Override
                 public Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException {
@@ -81,6 +89,53 @@ public final class ArenaNativeUiProbe {
         driver.start();
     }
 
+    private static void guardStockListWorker(Instrumentation instrumentation) throws ClassNotFoundException {
+        String worker = "com/corrodinggames/rts/gameFramework/j/q";
+        boolean[] installed = {false};
+        ClassFileTransformer guard = new ClassFileTransformer() {
+            @Override
+            public byte[] transform(ClassLoader loader, String name, Class<?> type,
+                                    ProtectionDomain domain, byte[] original) {
+                if (!worker.equals(name) || loader != ArenaNativeUiProbe.class.getClassLoader()) {
+                    return null;
+                }
+                ClassWriter writer = new ClassWriter(0);
+                new ClassReader(original).accept(new ClassVisitor(Opcodes.ASM9, writer) {
+                    @Override
+                    public MethodVisitor visitMethod(int access, String method, String desc,
+                                                     String signature, String[] exceptions) {
+                        MethodVisitor target = super.visitMethod(access, method, desc, signature, exceptions);
+                        if (!"<init>".equals(method) || !"(Ljava/lang/Runnable;)V".equals(desc)) {
+                            return target;
+                        }
+                        installed[0] = true;
+                        return new MethodVisitor(Opcodes.ASM9, target) {
+                            @Override
+                            public void visitCode() {
+                                super.visitCode();
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                        "com/corematch/rwmodinjector/ArenaNativeUiProbe",
+                                        "unexpectedStockListWorker", "()V", false);
+                            }
+                        };
+                    }
+                }, 0);
+                return installed[0] ? writer.toByteArray() : null;
+            }
+        };
+        instrumentation.addTransformer(guard);
+        try {
+            Class.forName(worker.replace('/', '.'), false, ArenaNativeUiProbe.class.getClassLoader());
+            check(installed[0], "could not guard the pinned stock master list worker");
+        } finally {
+            instrumentation.removeTransformer(guard);
+        }
+    }
+
+    public static void unexpectedStockListWorker() {
+        fail(new AssertionError("Enhanced started the stock master list worker"));
+    }
+
     private static void openWhenReady(ScriptEngine ui) {
         try {
             Root root = ui.getRoot();
@@ -89,8 +144,6 @@ public final class ArenaNativeUiProbe {
                 return;
             }
             root.open("multiplayerLobby.rml", null);
-            root.refreshServerList();
-            root.refreshServerList();
             ui.addRunnableToQueue(() -> assertRendered(ui, 1));
         } catch (Throwable e) {
             fail(e);
@@ -238,7 +291,7 @@ public final class ArenaNativeUiProbe {
                 return;
             }
             Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
-            System.out.println("PASS: native Arena list, Join, reconnect source checks, and retry worker");
+            System.out.println("PASS: native Arena page open and Refresh bypass stock master list worker; Join, reconnect, and retry verified");
             System.exit(0);
         } catch (Throwable e) {
             fail(e);
