@@ -10,6 +10,9 @@ import java.lang.instrument.Instrumentation;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.ProtectionDomain;
+import java.time.Instant;
+import java.lang.reflect.Field;
+import java.util.Collection;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -21,6 +24,13 @@ import org.objectweb.asm.Type;
 public final class ArenaNativeUiProbe {
     private static int requests;
     private static volatile boolean installed;
+    private static NativeLobbyRows publisher;
+    private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
+            + "\"host\":\"lobby.example.invalid\",\"port\":5123,\"players\":3,"
+            + "\"capacity\":10,\"game_version\":176}";
+    private static final String B = "{\"id\":\"mca-b\",\"label\":\"Zulu\","
+            + "\"host\":\"second.example.invalid\",\"port\":5124,\"players\":3,"
+            + "\"capacity\":10,\"game_version\":176}";
 
     public static void premain(String args, Instrumentation instrumentation) {
         instrumentation.addTransformer(new ClassFileTransformer() {
@@ -64,6 +74,7 @@ public final class ArenaNativeUiProbe {
                 Class.forName("com.corrodinggames.rts.gameFramework.j.n", false,
                         ArenaNativeUiProbe.class.getClassLoader());
                 check(installed, "test fixture replacement not installed");
+                publisher = new NativeLobbyRows(ArenaNativeUiProbe.class.getClassLoader());
                 ScriptEngine script;
                 while ((script = ScriptEngine.getInstance()) == null) {
                     Thread.sleep(50);
@@ -93,24 +104,20 @@ public final class ArenaNativeUiProbe {
 
     public static void loadFixture(Runnable render) {
         int request = ++requests;
-        check(request <= 2, "unexpected extra native refresh");
-        Thread worker = new Thread(() -> {
-            try {
-                String response = request == 1
-                        ? ArenaListProbe.B.replace(",Lobby,", ",Zulu,") + "\n"
-                            + ArenaListProbe.A.replace(",Lobby,", ",Alpha,") + "\n"
-                        : ArenaListProbe.A.replace(",,3,10,", ",,4,10,") + "\n";
-                check(ArenaListProbe.parse(l.B(), request, ArenaListProbe.HEADER + response) == 1,
-                        "fixture parser callback");
-                render.run();
-                ScriptEngine ui = ScriptEngine.getInstance();
-                ui.addRunnableToQueue(() -> assertRendered(ui, request));
-            } catch (Throwable e) {
-                fail(e);
-            }
-        }, "arena-fixture-refresh");
-        worker.setDaemon(true);
-        worker.start();
+        check(request <= 3, "unexpected extra native refresh");
+        try {
+            Instant now = Instant.now();
+            String data = request == 1 ? A + "," + B : A.replace("\"players\":3", "\"players\":4");
+            LobbySnapshot snapshot = request == 3 ? null : LobbySnapshot.parse(Json.parse(
+                    "{\"observed_at\":\"" + now + "\",\"expires_at\":\"" + now.plusSeconds(15)
+                            + "\",\"lobbies\":[" + data + "]}"), now);
+            check(publisher.publish(snapshot) == (request != 3), "native publication outcome");
+            render.run();
+            ScriptEngine ui = ScriptEngine.getInstance();
+            ui.addRunnableToQueue(() -> assertRendered(ui, request));
+        } catch (Throwable e) {
+            fail(e);
+        }
     }
 
     private static void assertRendered(ScriptEngine ui, int request) {
@@ -121,8 +128,7 @@ public final class ArenaNativeUiProbe {
             String button = root.getElementById("refreshButton").getInnerRML();
             check(button.contains("Refresh") && !button.contains("Refreshing"), "Refresh stayed busy");
             if (request == 1) {
-                check(rows.contains("Alpha") && rows.contains("Zulu")
-                        && rows.indexOf("Alpha") < rows.indexOf("Zulu"), "stock rows did not sort: " + rows);
+                check(rows.contains("Alpha") && rows.contains("Zulu"), "Arena rows were not rendered");
                 Element first = list.findByClassName("realServerRow");
                 ui.processScript(first.getAttribute("onclick"));
                 ElementDocument dialog = root.getAlertOrPopup();
@@ -130,16 +136,40 @@ public final class ArenaNativeUiProbe {
                         && dialog.getInnerRML().contains("joinServerWithId"),
                         "original Join confirmation did not target the first sorted row");
                 root.closePopup();
+                insertLanFixture();
+                ui.processScript(root.getElementById("refreshButton").getAttribute("onclick"));
+            } else if (request == 2) {
+                check(rows.contains("4\\10") && !rows.contains("Zulu") && rows.contains("LocalFixture")
+                        && rows.indexOf("LocalFixture") < rows.indexOf("Alpha"),
+                        "refresh did not replace Arena rows and preserve stock LAN order: " + rows);
                 ui.processScript(root.getElementById("refreshButton").getAttribute("onclick"));
             } else {
-                check(rows.contains("4\\10") && !rows.contains("CoreMatch B"), "refresh did not replace rows: " + rows);
+                check(rows.contains("LocalFixture") && !rows.contains("Alpha"),
+                        "directory failure did not clear only Arena entries");
                 Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
-                System.out.println("PASS: native list rows, stock sort, Join confirmation, and Refresh");
+                System.out.println("PASS: native Arena publication, stock LAN order, Join, and failure refresh");
                 System.exit(0);
             }
         } catch (Throwable e) {
             fail(e);
         }
+    }
+
+    private static void insertLanFixture() throws Exception {
+        Object state = l.class.getField("bX").get(l.B());
+        @SuppressWarnings("unchecked")
+        Collection<Object> rows = (Collection<Object>) state.getClass().getField("bi").get(state);
+        Object sample = rows.iterator().next();
+        Class<?> row = sample.getClass();
+        Object local = row.getConstructor().newInstance();
+        for (Field field : row.getFields()) {
+            field.set(local, field.get(sample));
+        }
+        row.getField("a").setBoolean(local, true);
+        row.getField("b").set(local, "local-fixture");
+        row.getField("d").set(local, "127.0.0.1");
+        row.getField("n").set(local, "LocalFixture");
+        rows.add(local);
     }
 
     private static void check(boolean condition, String message) {
