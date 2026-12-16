@@ -17,6 +17,8 @@ import java.nio.file.Paths;
 import java.security.ProtectionDomain;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLSocketFactory;
 import org.objectweb.asm.ClassReader;
@@ -31,6 +33,7 @@ public final class ArenaNativeUiProbe {
     private static final AtomicInteger connections = new AtomicInteger();
     private static final AtomicInteger transfers = new AtomicInteger();
     private static final AtomicInteger registrations = new AtomicInteger();
+    private static final CountDownLatch releaseClosedPage = new CountDownLatch(1);
     private static String expectedIdentity;
     private static Socket trustedSocket;
     private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
@@ -152,11 +155,26 @@ public final class ArenaNativeUiProbe {
 
     private static LobbySnapshot loadFixture() throws IOException {
         int request = requests.incrementAndGet();
-        if (request >= 3) {
+        if (request == 3) {
             throw new IOException("fixture directory unavailable");
         }
+        if (request == 4) {
+            try {
+                check(releaseClosedPage.await(3, TimeUnit.SECONDS), "closed page fixture was not released");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+        }
         Instant now = Instant.now();
-        String data = request == 1 ? A + "," + B : A.replace("\"players\":3", "\"players\":4");
+        String data;
+        switch (request) {
+            case 1: data = A + "," + B; break;
+            case 2: data = A.replace("\"players\":3", "\"players\":4"); break;
+            case 4: data = A.replace("Alpha", "ClosedFixture"); break;
+            case 5: data = A.replace("Alpha", "LatestFixture"); break;
+            default: throw new AssertionError("superseded page issued an extra directory request");
+        }
         return LobbySnapshot.parse(Json.parse("{\"observed_at\":\"" + now
                 + "\",\"expires_at\":\"" + now.plusSeconds(15) + "\",\"lobbies\":[" + data + "]}"), now);
     }
@@ -198,8 +216,43 @@ public final class ArenaNativeUiProbe {
                 check(alert != null && alert.getInnerRML().contains("Arena lobbies unavailable"),
                         "LAN rows hid the directory error");
                 root.closePopup();
-                probeReconnect(ui);
+                NativeLobbyRefresh.intercept(() -> fail(new AssertionError("closed page rendered a stale response")));
+                ui.addRunnableToQueue(() -> supersedeRefresh(ui));
             }
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    private static void supersedeRefresh(ScriptEngine ui) {
+        try {
+            if (requests.get() < 4) {
+                ui.addRunnableToQueue(() -> supersedeRefresh(ui));
+                return;
+            }
+            Root root = ui.getRoot();
+            root.open("mainMenu.rml", null);
+            root.open("multiplayerLobby.rml", null);
+            root.open("mainMenu.rml", null);
+            root.open("multiplayerLobby.rml", null);
+            releaseClosedPage.countDown();
+            ui.addRunnableToQueue(() -> assertLatestPage(ui));
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    private static void assertLatestPage(ScriptEngine ui) {
+        try {
+            Root root = ui.getRoot();
+            String rows = root.getElementById("serverListData").getInnerRML();
+            check(!rows.contains("ClosedFixture"), "stale directory leaked into the latest page");
+            if (!rows.contains("LatestFixture")) {
+                ui.addRunnableToQueue(() -> assertLatestPage(ui));
+                return;
+            }
+            check(requests.get() == 5 && rows.contains("LocalFixture"), "latest directory or LAN rows lost");
+            probeReconnect(ui);
         } catch (Throwable e) {
             fail(e);
         }
@@ -291,7 +344,7 @@ public final class ArenaNativeUiProbe {
                 return;
             }
             Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
-            System.out.println("PASS: native Arena page open and Refresh bypass stock master list worker; Join, reconnect, and retry verified");
+            System.out.println("PASS: native Arena refresh discards closed and superseded pages; no stock list worker; Join, reconnect, and retry verified");
             System.exit(0);
         } catch (Throwable e) {
             fail(e);
