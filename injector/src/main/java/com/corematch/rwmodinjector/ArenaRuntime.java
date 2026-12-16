@@ -16,8 +16,10 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
     private LaunchChannelClient desktop;
     private ArenaGameConnection.Admitted current;
     private String currentIdentity;
-    private boolean currentInitial;
+    private LobbySnapshot.Row currentSelection;
     private Registration lastRegistration;
+    private long selectionGeneration;
+    private boolean retryUsed;
     private String approvedAttempt;
 
     private ArenaRuntime() {
@@ -40,6 +42,7 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             thread.setDaemon(true);
             return thread;
         });
+        runtime.desktop.onRetry(message -> observer.execute(() -> runtime.retry(message)));
         observer.scheduleWithFixedDelay(() -> {
             if (runtime.desktop.isClosed()) {
                 observer.shutdown();
@@ -56,7 +59,10 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             throw new IOException("Leave the current Arena session before joining again");
         }
         lastRegistration = null;
-        return admit(() -> game.connect(snapshot, row));
+        selectionGeneration++;
+        Socket socket = admit(() -> game.connect(snapshot, row));
+        currentSelection = row;
+        return socket;
     }
 
     @Override
@@ -90,7 +96,7 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             status(next.attemptId, "connected");
             current = next;
             currentIdentity = null;
-            currentInitial = previous == null;
+            currentSelection = null;
             return next.socket;
         } catch (IOException failure) {
             if (next != null) {
@@ -121,9 +127,10 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
             return;
         }
         String ended = current.attemptId;
-        lastRegistration = currentInitial && currentIdentity != null
-                ? new Registration(ended, currentIdentity) : null;
+        lastRegistration = currentSelection != null && currentIdentity != null
+                ? new Registration(ended, currentIdentity, currentSelection, current.socket) : null;
         currentIdentity = null;
+        currentSelection = null;
         current = null;
         try {
             status(ended, "disconnected");
@@ -132,13 +139,56 @@ final class ArenaRuntime implements NativeLobbyJoin.Connector {
         }
     }
 
+    private void retry(Map<String, Object> message) {
+        final Registration original;
+        final long generation;
+        synchronized (this) {
+            if (retryUsed || current != null || lastRegistration == null || !lastRegistration.matches(message)) {
+                return;
+            }
+            retryUsed = true;
+            original = lastRegistration;
+            lastRegistration = null;
+            generation = selectionGeneration;
+        }
+        try {
+            LobbySnapshot fresh = LobbySnapshot.request(desktop);
+            for (LobbySnapshot.Row row : fresh.rows) {
+                if (original.row.id.equals(row.id) && original.row.host.equals(row.host) && original.row.port == row.port) {
+                    NativeLobbyJoin.retry(original.socket, () -> {
+                        synchronized (this) {
+                            if (current != null || generation != selectionGeneration || desktop.isClosed()) {
+                                throw new IOException("Arena retry is no longer current");
+                            }
+                            Socket socket = admit(() -> game.connect(fresh, row));
+                            currentIdentity = original.identity;
+                            return socket;
+                        }
+                    });
+                    return;
+                }
+            }
+        } catch (IOException ignored) {
+            // The original row must be selected again if the refresh failed.
+        }
+    }
+
     private static final class Registration {
         final String attempt;
         final String identity;
+        final LobbySnapshot.Row row;
+        final Socket socket;
 
-        Registration(String attempt, String identity) {
+        Registration(String attempt, String identity, LobbySnapshot.Row row, Socket socket) {
             this.attempt = attempt;
             this.identity = identity;
+            this.row = row;
+            this.socket = socket;
+        }
+
+        boolean matches(Map<String, Object> message) {
+            return attempt.equals(message.get("attempt_id")) && row.id.equals(message.get("lobby_id"))
+                    && row.host.equals(message.get("host")) && Long.valueOf(row.port).equals(message.get("port"));
         }
     }
 

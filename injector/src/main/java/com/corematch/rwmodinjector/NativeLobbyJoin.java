@@ -1,6 +1,7 @@
 package com.corematch.rwmodinjector;
 
 import com.corrodinggames.rts.gameFramework.l;
+import com.corrodinggames.librocket.scripts.ScriptEngine;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -61,6 +62,7 @@ public final class NativeLobbyJoin {
     private final Field gameNetwork;
     private final AtomicReference<Confirmation> pending = new AtomicReference<Confirmation>();
     private final AtomicReference<Transfer> transfer = new AtomicReference<Transfer>();
+    private final AtomicReference<Retry> retry = new AtomicReference<Retry>();
 
     private NativeLobbyJoin(ClassLoader loader, Connector connector) throws ReflectiveOperationException {
         this.connector = connector;
@@ -111,6 +113,7 @@ public final class NativeLobbyJoin {
 
     public static String address(Object row) throws Throwable {
         NativeLobbyJoin adapter = active;
+        adapter.retry.set(null);
         NativeLobbyRows.Selection selection = NativeLobbyRefresh.select(row);
         if (selection == null) {
             return (String) adapter.stockAddress.invokeExact(row);
@@ -124,7 +127,18 @@ public final class NativeLobbyJoin {
         NativeLobbyJoin adapter = active;
         if (address == null || !address.startsWith(TOKEN_PREFIX) || address.length() != TOKEN_PREFIX.length() + 36
                 || address.indexOf('.') >= 0 || address.indexOf(':') >= 0) {
+            adapter.retry.set(null);
             return (Socket) adapter.stockConnect.invokeExact(address, udp);
+        }
+        Retry retry = adapter.retry.get();
+        if (!udp && retry != null && retry.address.equals(address) && adapter.retry.compareAndSet(retry, null)) {
+            Object network = adapter.gameNetwork.get(l.B());
+            if (!adapter.canRetry(network, retry.source)) {
+                throw new IOException("Arena retry is no longer current");
+            }
+            Socket socket = retry.dial.connect();
+            adapter.routeSelector.set(network, null);
+            return socket;
         }
         Confirmation confirmation = adapter.pending.get();
         Transfer redirect = adapter.transfer.get();
@@ -147,6 +161,48 @@ public final class NativeLobbyJoin {
             return socket;
         } catch (IOException e) {
             throw new IOException("Arena connection failed. Return to Arena to check your session.");
+        }
+    }
+
+    interface RetryDial {
+        Socket connect() throws IOException;
+    }
+
+    static void retry(Socket source, RetryDial dial) {
+        ScriptEngine ui = ScriptEngine.getInstance();
+        if (ui == null) {
+            return;
+        }
+        NativeLobbyJoin adapter = active;
+        ui.addRunnableToQueue(() -> {
+            try {
+                Object network = adapter.gameNetwork.get(l.B());
+                if (!adapter.canRetry(network, source)) {
+                    return;
+                }
+                Retry request = new Retry(source, dial);
+                adapter.retry.set(request);
+                ui.getRootNoCheck().joinServer(request.address);
+            } catch (ReflectiveOperationException ignored) {
+                // The game state is unavailable; require a new selection.
+            }
+        });
+    }
+
+    private boolean canRetry(Object network, Socket source) throws IllegalAccessException {
+        Object socket = currentSocket.get(network);
+        return source.isClosed() && (socket == null || socket == source)
+                && joining.get(network) == null && pending.get() == null && transfer.get() == null;
+    }
+
+    private static final class Retry {
+        final String address = TOKEN_PREFIX + UUID.randomUUID();
+        final Socket source;
+        final RetryDial dial;
+
+        Retry(Socket source, RetryDial dial) {
+            this.source = source;
+            this.dial = dial;
         }
     }
 

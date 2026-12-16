@@ -220,8 +220,25 @@ public final class ArenaNativeUiProbe {
             check(transfers.get() == 1, "trusted packet did not reach the transfer worker");
             check(!NativeLobbyJoin.transferring(trustedSocket), "failed transfer retained its source");
             trustedSocket.close();
+            ui.getRoot().closePopup();
+            NativeLobbyJoin.retry(trustedSocket, () -> {
+                throw new IOException("Arena retry reached native worker");
+            });
+            ui.addRunnableToQueue(() -> afterRetry(ui));
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    private static void afterRetry(ScriptEngine ui) {
+        try {
+            ElementDocument popup = ui.getRoot().getAlertOrPopup();
+            if (popup == null || !popup.getInnerRML().contains("Arena retry reached native worker")) {
+                ui.addRunnableToQueue(() -> afterRetry(ui));
+                return;
+            }
             Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
-            System.out.println("PASS: native Arena list, Join, and reconnect source checks");
+            System.out.println("PASS: native Arena list, Join, reconnect source checks, and retry worker");
             System.exit(0);
         } catch (Throwable e) {
             fail(e);

@@ -100,7 +100,7 @@ public final class ArenaLaunchProbe {
         ArenaRuntime runtime = (ArenaRuntime) connector.get(active.get(null));
         Field current = ArenaRuntime.class.getDeclaredField("current");
         current.setAccessible(true);
-        Field initial = ArenaRuntime.class.getDeclaredField("currentInitial");
+        Field initial = ArenaRuntime.class.getDeclaredField("currentSelection");
         initial.setAccessible(true);
         Field last = ArenaRuntime.class.getDeclaredField("lastRegistration");
         last.setAccessible(true);
@@ -111,7 +111,17 @@ public final class ArenaLaunchProbe {
             synchronized (runtime) {
                 current.set(runtime, admitted.newInstance(socket, "mca-fixture", "arena.example.invalid",
                         ATTEMPT, Collections.singleton(5123)));
-                initial.setBoolean(runtime, true);
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("id", "mca-fixture");
+                row.put("label", "Arena Fixture");
+                row.put("host", "arena.example.invalid");
+                row.put("port", 5123L);
+                row.put("players", 0L);
+                row.put("capacity", 4L);
+                row.put("game_version", 176L);
+                Constructor<LobbySnapshot.Row> rowConstructor = LobbySnapshot.Row.class.getDeclaredConstructor(Map.class);
+                rowConstructor.setAccessible(true);
+                initial.set(runtime, rowConstructor.newInstance(row));
                 if (!runtime.registerIdentity(socket, "native-fixture")
                         || runtime.registerIdentity(socket, "changed-fixture")) {
                     throw new AssertionError("registration was not pinned to its socket");
