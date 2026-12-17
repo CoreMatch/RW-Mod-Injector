@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -36,6 +38,7 @@ public final class ArenaNativeUiProbe {
     private static final CountDownLatch releaseClosedPage = new CountDownLatch(1);
     private static String expectedIdentity;
     private static Socket trustedSocket;
+    private static ServerSocket lanListener;
     private static boolean transferAllowed = true;
     private static final String A = "{\"id\":\"mca-a\",\"label\":\"Alpha\","
             + "\"host\":\"lobby.example.invalid\",\"port\":5123,\"players\":3,"
@@ -365,8 +368,30 @@ public final class ArenaNativeUiProbe {
                 ui.addRunnableToQueue(() -> afterRetry(ui));
                 return;
             }
+            Root root = ui.getRoot();
+            root.closePopup();
+            Element first = root.getElementById("serverListData").findByClassName("realServerRow");
+            ui.processScript(first.getAttribute("onclick"));
+            ElementDocument dialog = root.getAlertOrPopup();
+            check(dialog != null && dialog.getInnerRML().contains("LocalFixture"), "LAN confirmation did not open");
+            String join = dialog.getElementById("button_1").getAttribute("onclick");
+            check(join.contains("127.0.0.1:" + lanListener.getLocalPort()) && !join.contains("arena-join-"),
+                    "LAN confirmation did not retain the stock address");
+            ui.processScript(join);
+            Thread observer = new Thread(ArenaNativeUiProbe::awaitLanDial, "arena-lan-probe");
+            observer.setDaemon(true);
+            observer.start();
+        } catch (Throwable e) {
+            fail(e);
+        }
+    }
+
+    private static void awaitLanDial() {
+        try (ServerSocket listener = lanListener; Socket peer = listener.accept()) {
+            check(peer.getInetAddress().isLoopbackAddress() && connections.get() == 1 && transfers.get() == 1,
+                    "LAN Join went through the Arena connector");
             Files.createFile(Paths.get(System.getProperty("arena.probe.result")));
-            System.out.println("PASS: native Arena refresh discards closed and superseded pages; no stock list worker; Join, reconnect, and retry verified");
+            System.out.println("PASS: native Arena refresh discards stale pages; Join, reconnect, retry, and stock LAN dial verified");
             System.exit(0);
         } catch (Throwable e) {
             fail(e);
@@ -410,6 +435,9 @@ public final class ArenaNativeUiProbe {
         row.getField("a").setBoolean(local, true);
         row.getField("b").set(local, "local-fixture");
         row.getField("d").set(local, "127.0.0.1");
+        lanListener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        lanListener.setSoTimeout(3000);
+        row.getField("g").setInt(local, lanListener.getLocalPort());
         row.getField("n").set(local, "LocalFixture");
         rows.add(local);
     }
