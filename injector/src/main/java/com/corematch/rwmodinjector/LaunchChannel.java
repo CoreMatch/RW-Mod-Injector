@@ -312,7 +312,7 @@ public final class LaunchChannel {
         }
     }
 
-    private static boolean isCanonicalOpaque(String value) {
+    static boolean isCanonicalOpaque(String value) {
         if (value.length() != 43) {
             return false;
         }
@@ -360,7 +360,7 @@ public final class LaunchChannel {
         }
     }
 
-    private static String decodeUtf8(byte[] payload) throws IOException {
+    static String decodeUtf8(byte[] payload) throws IOException {
         CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
