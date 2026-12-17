@@ -15,7 +15,7 @@ import java.util.Locale;
 import java.util.Properties;
 import javax.net.ssl.SSLSocketFactory;
 
-/** Online game state for one independently verified Armorial RW launch. */
+/** Online game state for one independently verified Gyllir launch. */
 final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     private static final String BUILD_176_SHA256 =
             "8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9";
@@ -39,7 +39,7 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
             config.load(file);
         }
         if (config.size() != 2 || !"stdin".equals(config.getProperty("credential_input"))) {
-            throw new IOException("Armorial RW requires public api_root and credential_input settings");
+            throw new IOException("Gyllir requires public api_root and credential_input settings");
         }
         URI root = canonicalRoot(config.getProperty("api_root", ""));
         int build = detectBuild();
@@ -58,7 +58,7 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
                 || uri.getRawQuery() != null || uri.getRawFragment() != null
                 || (uri.getPort() != -1 && (uri.getPort() < 1 || uri.getPort() > 65535))
                 || !path.matches("(/[A-Za-z0-9_-]+)*/?")) {
-            throw new IOException("invalid Armorial RW API root");
+            throw new IOException("invalid Gyllir API root");
         }
         return path.endsWith("/") ? uri : URI.create(value + "/");
     }
@@ -78,7 +78,7 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
             fingerprint.append(String.format(Locale.ROOT, "%02x", value & 0xff));
         }
         if (!BUILD_176_SHA256.contentEquals(fingerprint)) {
-            throw new IOException("unsupported Armorial RW game build");
+            throw new IOException("unsupported Gyllir game build");
         }
         return 176;
     }
@@ -87,7 +87,7 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     public synchronized Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row selection) throws IOException {
         if (!canTransfer() || !snapshot.expiresAt.isAfter(Instant.now())
                 || (current != null && !current.socket.isClosed())) {
-            throw new IOException("Armorial RW selection is no longer current");
+            throw new IOException("Gyllir selection is no longer current");
         }
         LobbySnapshot fresh = authority.lobbies();
         for (LobbySnapshot.Row row : fresh.rows) {
@@ -95,7 +95,7 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
                 return admit(game.connect(fresh, row));
             }
         }
-        throw new IOException("Armorial RW destination changed");
+        throw new IOException("Gyllir destination changed");
     }
 
     @Override
@@ -117,7 +117,7 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
 
     private void checkPrevious(Socket source) throws IOException {
         if (!canTransfer() || current == null || current.socket != source || !registered) {
-            throw new IOException("Armorial RW connection is no longer current");
+            throw new IOException("Gyllir connection is no longer current");
         }
     }
 
@@ -138,6 +138,6 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
 
     @Override
     public String connectionFailure() {
-        return "Armorial RW connection failed. Refresh the lobby list and try again.";
+        return "Gyllir connection failed. Refresh the lobby list and try again.";
     }
 }

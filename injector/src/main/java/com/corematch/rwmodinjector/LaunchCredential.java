@@ -52,6 +52,6 @@ final class LaunchCredential {
     }
 
     private static IOException invalid() {
-        return new IOException("invalid Armorial RW launch credential");
+        return new IOException("invalid Gyllir launch credential");
     }
 }

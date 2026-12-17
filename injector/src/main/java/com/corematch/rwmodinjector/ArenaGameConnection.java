@@ -71,7 +71,7 @@ final class ArenaGameConnection {
 
     Admitted reconnect(Admitted current) throws IOException {
         if (current == null || !current.socket.isClosed() || !current.transferred.compareAndSet(false, true)) {
-            throw new IOException("Armorial RW reconnect is no longer current");
+            throw new IOException("Gyllir reconnect is no longer current");
         }
         return negotiate(new InetSocketAddress(current.host, current.port),
                 current.lobbyId, current.host, current.port, current.attemptId);

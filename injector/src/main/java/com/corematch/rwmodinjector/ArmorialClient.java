@@ -33,11 +33,11 @@ final class ArmorialClient {
             if (!LaunchCredential.validIssuer(issuer) || maxAge < 1 || maxAge > 15
                     || !Json.asArray(metadata.get("game_versions")).contains((long) build)
                     || !Json.asArray(metadata.get("verification_versions")).contains((long) VERIFICATION_VERSION)) {
-                throw new IOException("Armorial RW server is incompatible");
+                throw new IOException("Gyllir server is incompatible");
             }
             directoryMaxAge = (int) maxAge;
         } catch (IllegalArgumentException e) {
-            throw new IOException("invalid Armorial RW metadata");
+            throw new IOException("invalid Gyllir metadata");
         }
     }
 
@@ -48,7 +48,7 @@ final class ArmorialClient {
 
     Instant validate(LaunchCredential credential) throws IOException {
         if (!issuer.equals(credential.issuer)) {
-            throw new IOException("Armorial RW credential issuer mismatch");
+            throw new IOException("Gyllir credential issuer mismatch");
         }
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("issuer", issuer);
@@ -64,11 +64,11 @@ final class ArmorialClient {
                     || !credential.launchId.equals(launch.get("launch_id")) || !Long.valueOf(build).equals(launch.get("game_version"))
                     || !credential.profileId.equals(profile.get("id")) || Json.asString(profile.get("name")).isEmpty()
                     || !timestamp.endsWith("Z") || !expiry.isAfter(Instant.now())) {
-                throw new IOException("invalid Armorial RW validation response");
+                throw new IOException("invalid Gyllir validation response");
             }
             return expiry;
         } catch (IllegalArgumentException | DateTimeParseException e) {
-            throw new IOException("invalid Armorial RW validation response");
+            throw new IOException("invalid Gyllir validation response");
         }
     }
 
@@ -86,7 +86,7 @@ final class ArmorialClient {
             }
         }
         if (!request("v1/session/join", credential, input, 4096).isEmpty()) {
-            throw new IOException("invalid Armorial RW join acknowledgement");
+            throw new IOException("invalid Gyllir join acknowledgement");
         }
     }
 
@@ -113,10 +113,10 @@ final class ArmorialClient {
             }
             connection.setReadTimeout(remainingMillis(deadline));
             if (connection.getResponseCode() != 200) {
-                throw new IOException("Armorial RW request was refused");
+                throw new IOException("Gyllir request was refused");
             }
             if (connection.getContentLengthLong() > limit) {
-                throw new IOException("Armorial RW response exceeds limit");
+                throw new IOException("Gyllir response exceeds limit");
             }
             try (InputStream reader = connection.getInputStream()) {
                 ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -128,7 +128,7 @@ final class ArmorialClient {
                         break;
                     }
                     if (count > limit - body.size()) {
-                        throw new IOException("Armorial RW response exceeds limit");
+                        throw new IOException("Gyllir response exceeds limit");
                     }
                     body.write(buffer, 0, count);
                 }
@@ -138,12 +138,12 @@ final class ArmorialClient {
                 if (envelope.size() != 4 || !Boolean.TRUE.equals(envelope.get("success"))
                         || !(envelope.get("message") instanceof String)
                         || Json.asString(meta.get("request_id")).isEmpty()) {
-                    throw new IOException("invalid Armorial RW response");
+                    throw new IOException("invalid Gyllir response");
                 }
                 return Json.asObject(envelope.get("data"));
             }
         } catch (IllegalArgumentException e) {
-            throw new IOException("invalid Armorial RW response");
+            throw new IOException("invalid Gyllir response");
         } finally {
             connection.disconnect();
         }
@@ -152,7 +152,7 @@ final class ArmorialClient {
     private static int remainingMillis(long deadline) throws IOException {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
-            throw new IOException("Armorial RW request deadline exceeded");
+            throw new IOException("Gyllir request deadline exceeded");
         }
         return (int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining));
     }

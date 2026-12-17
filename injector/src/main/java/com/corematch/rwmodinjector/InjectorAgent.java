@@ -26,7 +26,7 @@ public final class InjectorAgent {
                 ArmorialRuntime.start(args.substring(ARMORIAL.length()), inst, new StreamCredentialSource());
                 System.out.println("[RW-Mod-Injector] Armorial RW ready.");
             } catch (Throwable failure) {
-                System.err.println("[RW-Mod-Injector] Armorial RW startup failed. Check the service and launch credentials.");
+                System.err.println("[RW-Mod-Injector] Gyllir startup failed. Check the service and launch credentials.");
                 System.exit(1);
             }
             return;
@@ -49,7 +49,7 @@ public final class InjectorAgent {
 
     public static void agentmain(String args, Instrumentation inst) {
         if (args != null && args.startsWith(ARMORIAL)) {
-            System.err.println("[RW-Mod-Injector] Armorial RW online mode requires premain.");
+            System.err.println("[RW-Mod-Injector] Gyllir online mode requires premain.");
             return;
         }
         if (ARENA_ENHANCED.equals(args)) {
