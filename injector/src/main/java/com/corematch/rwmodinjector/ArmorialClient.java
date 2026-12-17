@@ -100,6 +100,7 @@ final class ArmorialClient {
             connection.setConnectTimeout(remainingMillis(deadline));
             connection.setReadTimeout(remainingMillis(deadline));
             connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("User-Agent", "Gyllir/1.0");
             if (input != null) {
                 byte[] body = Json.stringify(input).getBytes(StandardCharsets.UTF_8);
                 connection.setRequestMethod("POST");
