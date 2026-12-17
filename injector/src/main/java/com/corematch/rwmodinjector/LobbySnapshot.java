@@ -23,6 +23,15 @@ final class LobbySnapshot {
         this.rows = Collections.unmodifiableList(rows);
     }
 
+    Row requireSameDestination(Row selection) throws IOException {
+        for (Row row : rows) {
+            if (row.id.equals(selection.id) && row.host.equals(selection.host) && row.port == selection.port) {
+                return row;
+            }
+        }
+        throw new IOException("Gyllir destination changed");
+    }
+
     static LobbySnapshot request(LaunchChannelClient client) throws IOException {
         Map<String, Object> request = new java.util.LinkedHashMap<String, Object>();
         request.put("v", 1L);

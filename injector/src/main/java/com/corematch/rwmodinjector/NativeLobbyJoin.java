@@ -39,6 +39,10 @@ public final class NativeLobbyJoin {
     interface Connector {
         Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException;
 
+        default boolean revalidatesExpiredSelection() {
+            return false;
+        }
+
         default Socket transfer(Socket source, String host, int port) throws IOException {
             throw new IOException("Arena transfer is unavailable");
         }
@@ -163,7 +167,8 @@ public final class NativeLobbyJoin {
             }
         }
         if (udp || confirmation == null || !confirmation.address.equals(address)
-                || !adapter.pending.compareAndSet(confirmation, null) || !confirmation.selection.isCurrent()) {
+                || !adapter.pending.compareAndSet(confirmation, null)
+                || !confirmation.selection.isCurrent(adapter.connector.revalidatesExpiredSelection())) {
             throw new IOException("Arena lobby selection expired. Refresh and try again.");
         }
         try {

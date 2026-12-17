@@ -59,6 +59,21 @@ public final class SelfTest {
                     && "mca-a".equals(result.rows.get(0).id), "complete lobby snapshot accepted");
             check(LobbySnapshot.parse(Json.parse(String.format(snapshot, "")), now).rows.isEmpty(),
                     "empty lobby snapshot accepted");
+            Instant confirmationTime = now.plusSeconds(15);
+            String fresh = good.replace("08:00:00Z", "08:00:18Z").replace("08:00:15Z", "08:00:30Z");
+            LobbySnapshot refreshed = LobbySnapshot.parse(Json.parse(fresh), confirmationTime);
+            check(refreshed.requireSameDestination(result.rows.get(0)) == refreshed.rows.get(0),
+                    "expired display row resolves to exactly the same destination in the fresh snapshot");
+            for (String changed : new String[]{fresh.replace("mca-a", "mca-b"),
+                    fresh.replace("lobby.example.invalid", "other.example.invalid"), fresh.replace("5123", "5124")}) {
+                LobbySnapshot different = LobbySnapshot.parse(Json.parse(changed), confirmationTime);
+                try {
+                    different.requireSameDestination(result.rows.get(0));
+                    check(false, "fresh directory must reject a changed destination");
+                } catch (IOException expected) {
+                    // A different destination requires a new user selection.
+                }
+            }
         } catch (IOException e) {
             check(false, "valid lobby snapshot rejected");
         }

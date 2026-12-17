@@ -35,7 +35,9 @@ public final class ArenaNativeUiProbe {
     private static final AtomicInteger connections = new AtomicInteger();
     private static final AtomicInteger transfers = new AtomicInteger();
     private static final AtomicInteger registrations = new AtomicInteger();
+    private static final boolean revalidateExpired = Boolean.getBoolean("arena.probe.revalidateExpired");
     private static final CountDownLatch releaseClosedPage = new CountDownLatch(1);
+    private static volatile Instant firstExpiry;
     private static String expectedIdentity;
     private static Socket trustedSocket;
     private static ServerSocket lanListener;
@@ -52,9 +54,16 @@ public final class ArenaNativeUiProbe {
             guardStockListWorker(instrumentation);
             NativeLobbyJoin.install(instrumentation, new NativeLobbyJoin.Connector() {
                 @Override
+                public boolean revalidatesExpiredSelection() {
+                    return revalidateExpired;
+                }
+
+                @Override
                 public Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException {
                     check(snapshot.rows.contains(row) && row.id.equals("mca-a") && row.port == 5123,
                             "native connector lost the confirmed row");
+                    check(!revalidateExpired || !snapshot.expiresAt.isAfter(Instant.now()),
+                            "the revalidation fixture did not wait for the visible row to expire");
                     check(connections.incrementAndGet() == 1, "confirmed row connected twice");
                     throw new IOException("fixture failure");
                 }
@@ -184,8 +193,12 @@ public final class ArenaNativeUiProbe {
             case 5: data = A.replace("Alpha", "LatestFixture"); break;
             default: throw new AssertionError("superseded page issued an extra directory request");
         }
+        Instant expires = now.plusSeconds(request == 1 && revalidateExpired ? 5 : 15);
+        if (request == 1) {
+            firstExpiry = expires;
+        }
         return LobbySnapshot.parse(Json.parse("{\"observed_at\":\"" + now
-                + "\",\"expires_at\":\"" + now.plusSeconds(15) + "\",\"lobbies\":[" + data + "]}"), now);
+                + "\",\"expires_at\":\"" + expires + "\",\"lobbies\":[" + data + "]}"), now);
     }
 
     private static void assertRendered(ScriptEngine ui, int request) {
@@ -210,8 +223,7 @@ public final class ArenaNativeUiProbe {
                 check(connections.get() == 0, "selecting a row connected without confirmation");
                 String join = dialog.getElementById("button_1").getAttribute("onclick");
                 check(join.contains("arena-join-"), "Arena Join action did not retain its origin");
-                ui.processScript(join);
-                ui.addRunnableToQueue(() -> afterJoin(ui, join, false));
+                confirmWhenReady(ui, join);
             } else if (request == 2) {
                 check(rows.contains("4\\10") && !rows.contains("Zulu") && rows.contains("LocalFixture")
                         && rows.indexOf("LocalFixture") < rows.indexOf("Alpha"),
@@ -231,6 +243,15 @@ public final class ArenaNativeUiProbe {
         } catch (Throwable e) {
             fail(e);
         }
+    }
+
+    private static void confirmWhenReady(ScriptEngine ui, String join) {
+        if (revalidateExpired && firstExpiry.isAfter(Instant.now())) {
+            ui.addRunnableToQueue(() -> confirmWhenReady(ui, join));
+            return;
+        }
+        ui.processScript(join);
+        ui.addRunnableToQueue(() -> afterJoin(ui, join, false));
     }
 
     private static void supersedeRefresh(ScriptEngine ui) {

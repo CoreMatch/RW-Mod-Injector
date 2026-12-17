@@ -84,18 +84,17 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     }
 
     @Override
+    public boolean revalidatesExpiredSelection() {
+        return true;
+    }
+
+    @Override
     public synchronized Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row selection) throws IOException {
-        if (!canTransfer() || !snapshot.expiresAt.isAfter(Instant.now())
-                || (current != null && !current.socket.isClosed())) {
+        if (!canTransfer() || (current != null && !current.socket.isClosed())) {
             throw new IOException("Gyllir selection is no longer current");
         }
         LobbySnapshot fresh = authority.lobbies();
-        for (LobbySnapshot.Row row : fresh.rows) {
-            if (row.id.equals(selection.id) && row.host.equals(selection.host) && row.port == selection.port) {
-                return admit(game.connect(fresh, row));
-            }
-        }
-        throw new IOException("Gyllir destination changed");
+        return admit(game.connect(fresh, fresh.requireSameDestination(selection)));
     }
 
     @Override

@@ -104,8 +104,9 @@ final class NativeLobbyRows {
             this.row = row;
         }
 
-        boolean isCurrent() {
-            return source.published == snapshot && snapshot.expiresAt.isAfter(Instant.now());
+        boolean isCurrent(boolean revalidatesExpiredSelection) {
+            return source.published == snapshot
+                    && (revalidatesExpiredSelection || snapshot.expiresAt.isAfter(Instant.now()));
         }
     }
 
