@@ -24,6 +24,7 @@ public final class InjectorAgent {
         if (args != null && args.startsWith(ARMORIAL)) {
             try {
                 ArmorialRuntime.start(args.substring(ARMORIAL.length()), inst, new StreamCredentialSource());
+                System.out.println("[RW-Mod-Injector] Armorial RW ready.");
             } catch (Throwable failure) {
                 System.err.println("[RW-Mod-Injector] Armorial RW startup failed. Check the service and launch credentials.");
                 System.exit(1);
