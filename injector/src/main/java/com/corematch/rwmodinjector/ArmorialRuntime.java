@@ -11,18 +11,14 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.time.Instant;
-import java.util.Arrays;
+import java.util.Locale;
 import java.util.Properties;
 import javax.net.ssl.SSLSocketFactory;
 
 /** Online game state for one independently verified Armorial RW launch. */
 final class ArmorialRuntime implements NativeLobbyJoin.Connector {
-    private static final byte[] BUILD_176 = {
-        (byte) 0x8a, 0x55, 0x0a, 0x37, (byte) 0xe2, (byte) 0xd8, (byte) 0xa5, 0x43,
-        0x08, 0x66, 0x09, 0x0d, 0x4e, 0x7d, 0x58, (byte) 0x92,
-        (byte) 0xf9, 0x01, 0x0b, 0x47, (byte) 0xf5, 0x2a, 0x09, 0x35,
-        0x0f, (byte) 0xc6, 0x6c, 0x62, 0x0d, (byte) 0xee, (byte) 0xc9
-    };
+    private static final String BUILD_176_SHA256 =
+            "8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9";
 
     private final ArenaGameConnection game;
     private final ArmorialClient authority;
@@ -77,7 +73,11 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
                 hash.update(buffer, 0, count);
             }
         }
-        if (!Arrays.equals(BUILD_176, hash.digest())) {
+        StringBuilder fingerprint = new StringBuilder(64);
+        for (byte value : hash.digest()) {
+            fingerprint.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        }
+        if (!BUILD_176_SHA256.contentEquals(fingerprint)) {
             throw new IOException("unsupported Armorial RW game build");
         }
         return 176;
