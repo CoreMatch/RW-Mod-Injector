@@ -29,6 +29,7 @@ final class ArenaGameConnection {
     private static final ScheduledThreadPoolExecutor TIMEOUTS = timeouts();
     private final SSLSocketFactory factory;
     private final Approval approval;
+    private final long wireVersion;
 
     interface Approval {
         void approve(Map<String, Object> request) throws IOException;
@@ -43,6 +44,11 @@ final class ArenaGameConnection {
     }
 
     ArenaGameConnection(SSLSocketFactory factory, Approval approval) {
+        this(factory, approval, 1);
+    }
+
+    ArenaGameConnection(SSLSocketFactory factory, Approval approval, long wireVersion) {
+        this.wireVersion = wireVersion;
         this.factory = factory;
         this.approval = approval;
     }
@@ -61,6 +67,14 @@ final class ArenaGameConnection {
             throw new IOException("Arena rejected the transfer target");
         }
         return negotiate(new InetSocketAddress(host, port), current.lobbyId, host, port, current.attemptId);
+    }
+
+    Admitted reconnect(Admitted current) throws IOException {
+        if (current == null || !current.socket.isClosed() || !current.transferred.compareAndSet(false, true)) {
+            throw new IOException("Armorial RW reconnect is no longer current");
+        }
+        return negotiate(new InetSocketAddress(current.host, current.port),
+                current.lobbyId, current.host, current.port, current.attemptId);
     }
 
     // Separate the dial address from the verified hostname for loopback certificate tests.
@@ -90,7 +104,7 @@ final class ArenaGameConnection {
                 parameters.setServerNames(Collections.singletonList(new SNIHostName(host)));
                 tls.setSSLParameters(parameters);
                 tls.startHandshake();
-                LaunchChannel.writeGameFrame(tls.getOutputStream(), hello);
+                LaunchChannel.writeGameFrame(tls.getOutputStream(), hello, wireVersion);
             } finally {
                 stopDeadline(initial);
             }
@@ -120,7 +134,7 @@ final class ArenaGameConnection {
                 }
                 stopDeadline(consume);
                 admitted = true;
-                return new Admitted(tls, lobbyId, host, attempt, ports);
+                return new Admitted(tls, lobbyId, host, port, attempt, ports);
             } finally {
                 consume.cancel(false);
             }
@@ -134,8 +148,8 @@ final class ArenaGameConnection {
         }
     }
 
-    private static Map<String, Object> expect(SSLSocket socket, String type) throws IOException {
-        Map<String, Object> message = LaunchChannel.readGameFrame(socket.getInputStream());
+    private Map<String, Object> expect(SSLSocket socket, String type) throws IOException {
+        Map<String, Object> message = LaunchChannel.readGameFrame(socket.getInputStream(), wireVersion);
         if (!type.equals(message.get("type"))) {
             throw new IOException("Arena game admission failed");
         }
@@ -155,9 +169,9 @@ final class ArenaGameConnection {
         }
     }
 
-    private static Map<String, Object> selection(String type, String lobbyId, String host, int port, String previous) {
+    private Map<String, Object> selection(String type, String lobbyId, String host, int port, String previous) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
-        result.put("v", 1L);
+        result.put("v", wireVersion);
         result.put("type", type);
         result.put("lobby_id", lobbyId);
         result.put("host", host);
@@ -200,14 +214,16 @@ final class ArenaGameConnection {
         final SSLSocket socket;
         private final String lobbyId;
         private final String host;
+        private final int port;
         final String attemptId;
         final Set<Integer> transferPorts;
         private final AtomicBoolean transferred = new AtomicBoolean();
 
-        private Admitted(SSLSocket socket, String lobbyId, String host, String attemptId, Set<Integer> ports) {
+        private Admitted(SSLSocket socket, String lobbyId, String host, int port, String attemptId, Set<Integer> ports) {
             this.socket = socket;
             this.lobbyId = lobbyId;
             this.host = host;
+            this.port = port;
             this.attemptId = attemptId;
             this.transferPorts = Collections.unmodifiableSet(ports);
         }

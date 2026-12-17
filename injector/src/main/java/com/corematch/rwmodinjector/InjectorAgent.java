@@ -14,12 +14,22 @@ import java.lang.instrument.Instrumentation;
  * rw-mod-injector.properties).
  */
 public final class InjectorAgent {
+    private static final String ARMORIAL = "armorial-rw=";
     private static final String ARENA_ENHANCED = "arena-enhanced";
 
     private InjectorAgent() {
     }
 
     public static void premain(String args, Instrumentation inst) {
+        if (args != null && args.startsWith(ARMORIAL)) {
+            try {
+                ArmorialRuntime.start(args.substring(ARMORIAL.length()), inst, new StreamCredentialSource());
+            } catch (Throwable failure) {
+                System.err.println("[RW-Mod-Injector] Armorial RW startup failed. Check the service and launch credentials.");
+                System.exit(1);
+            }
+            return;
+        }
         if (ARENA_ENHANCED.equals(args)) {
             try {
                 Config config = Config.load(null);
@@ -37,6 +47,10 @@ public final class InjectorAgent {
     }
 
     public static void agentmain(String args, Instrumentation inst) {
+        if (args != null && args.startsWith(ARMORIAL)) {
+            System.err.println("[RW-Mod-Injector] Armorial RW online mode requires premain.");
+            return;
+        }
         if (ARENA_ENHANCED.equals(args)) {
             System.err.println("[RW-Mod-Injector] Enhanced mode requires startup from Arena.");
             return;

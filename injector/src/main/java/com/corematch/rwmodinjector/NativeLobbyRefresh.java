@@ -27,6 +27,7 @@ public final class NativeLobbyRefresh {
     }
 
     private final Directory directory;
+    private final boolean supersede;
     private final NativeLobbyRows publisher;
     private final Field rocket;
     private final Method activeDocument;
@@ -34,8 +35,9 @@ public final class NativeLobbyRefresh {
     private Request running;
     private Request pending;
 
-    private NativeLobbyRefresh(ClassLoader loader, Directory directory) throws ReflectiveOperationException {
+    private NativeLobbyRefresh(ClassLoader loader, Directory directory, boolean supersede) throws ReflectiveOperationException {
         this.directory = directory;
+        this.supersede = supersede;
         Class<?> context = Class.forName("com.corrodinggames.librocket.scripts.ScriptContext", false, loader);
         rocket = context.getDeclaredField("libRocket");
         rocket.setAccessible(true);
@@ -46,6 +48,11 @@ public final class NativeLobbyRefresh {
     }
 
     static synchronized void install(Instrumentation instrumentation, Directory directory)
+            throws ReflectiveOperationException, IOException {
+        install(instrumentation, directory, false);
+    }
+
+    static synchronized void install(Instrumentation instrumentation, Directory directory, boolean supersede)
             throws ReflectiveOperationException, IOException {
         if (active != null) {
             throw new IOException("Arena list hook already installed");
@@ -58,7 +65,7 @@ public final class NativeLobbyRefresh {
             if (!hook.installed) {
                 throw new IOException("Arena list hook unavailable for this game build");
             }
-            active = new NativeLobbyRefresh(loader, directory);
+            active = new NativeLobbyRefresh(loader, directory, supersede);
         } finally {
             instrumentation.removeTransformer(hook);
         }
@@ -80,8 +87,8 @@ public final class NativeLobbyRefresh {
     private void refresh(Runnable render) {
         ScriptEngine ui = ScriptEngine.getInstance();
         Object page = page(ui);
-        if (page == null || (running != null && running.page == page)
-                || (pending != null && pending.page == page)) {
+        if (page == null || (!supersede && ((running != null && running.page == page)
+                || (pending != null && pending.page == page)))) {
             return;
         }
         Request request = new Request(ui, page, render);
@@ -112,7 +119,7 @@ public final class NativeLobbyRefresh {
 
     private void finish(Request request, LobbySnapshot snapshot) {
         try {
-            if (request.page == page(request.ui)) {
+            if (request.page == page(request.ui) && (!supersede || pending == null)) {
                 boolean published = publisher.publish(request.beforeDeadline() ? snapshot : null);
                 request.render.run();
                 if (!published && publisher.hasLanRows()) {

@@ -43,6 +43,14 @@ public final class NativeLobbyJoin {
             throw new IOException("Arena transfer is unavailable");
         }
 
+        default Socket reconnect(Socket source) throws IOException {
+            throw new IOException("Return to the Arena lobby list to reconnect.");
+        }
+
+        default String connectionFailure() {
+            return "Arena connection failed. Return to Arena to check your session.";
+        }
+
         default boolean canTransfer() {
             return true;
         }
@@ -164,7 +172,7 @@ public final class NativeLobbyJoin {
             adapter.routeSelector.set(network, null);
             return socket;
         } catch (IOException e) {
-            throw new IOException("Arena connection failed. Return to Arena to check your session.");
+            throw new IOException(adapter.connector.connectionFailure());
         }
     }
 
@@ -245,7 +253,10 @@ public final class NativeLobbyJoin {
 
     public static Socket manualReconnect(String address, boolean udp, Socket previous) throws Throwable {
         if (previous instanceof SSLSocket) {
-            throw new IOException("Return to the Arena lobby list to reconnect.");
+            if (udp) {
+                throw new IOException("An online reconnect requires TLS.");
+            }
+            return active.connector.reconnect(previous);
         }
         return (Socket) active.stockConnect.invokeExact(address, udp);
     }

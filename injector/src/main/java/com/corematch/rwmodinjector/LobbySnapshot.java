@@ -35,13 +35,24 @@ final class LobbySnapshot {
     }
 
     static LobbySnapshot parse(Object data, Instant now) throws IOException {
+        return parse(data, now, 0, 15);
+    }
+
+    static LobbySnapshot parse(Object data, Instant now, int verificationVersion, int maxAge) throws IOException {
         try {
             Map<String, Object> snapshot = Json.asObject(data);
-            requireFields(snapshot, "observed_at", "expires_at", "lobbies");
+            if (verificationVersion == 0) {
+                requireFields(snapshot, "observed_at", "expires_at", "lobbies");
+            } else {
+                requireFields(snapshot, "schema_version", "observed_at", "expires_at", "lobbies");
+                if (!Long.valueOf(1).equals(snapshot.get("schema_version"))) {
+                    throw invalid();
+                }
+            }
             Instant observed = readTime(snapshot.get("observed_at"));
             Instant expires = readTime(snapshot.get("expires_at"));
             if (observed.isAfter(now) || !expires.isAfter(now)
-                    || Duration.between(observed, expires).compareTo(Duration.ofSeconds(15)) > 0) {
+                    || Duration.between(observed, expires).compareTo(Duration.ofSeconds(maxAge)) > 0) {
                 throw invalid();
             }
             List<Object> entries = Json.asArray(snapshot.get("lobbies"));
@@ -53,7 +64,7 @@ final class LobbySnapshot {
             Set<String> labels = new HashSet<String>();
             Set<String> endpoints = new HashSet<String>();
             for (Object entry : entries) {
-                Row row = new Row(Json.asObject(entry));
+                Row row = new Row(Json.asObject(entry), verificationVersion);
                 if (!ids.add(row.id) || !labels.add(row.label.toLowerCase(Locale.ROOT))
                         || !endpoints.add(row.host + ":" + row.port)) {
                     throw invalid();
@@ -92,8 +103,16 @@ final class LobbySnapshot {
         final int players;
         final int capacity;
 
-        private Row(Map<String, Object> row) throws IOException {
-            requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version");
+        private Row(Map<String, Object> row, int verificationVersion) throws IOException {
+            if (verificationVersion == 0) {
+                requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version");
+            } else {
+                requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version",
+                        "verification_version");
+                if (!Long.valueOf(verificationVersion).equals(row.get("verification_version"))) {
+                    throw invalid();
+                }
+            }
             LaunchChannel.requireLobbyID(row.get("id"));
             LaunchChannel.requireHost(row.get("host"));
             LaunchChannel.requirePort(row.get("port"));

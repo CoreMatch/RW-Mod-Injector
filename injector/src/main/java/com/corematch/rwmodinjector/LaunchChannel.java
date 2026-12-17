@@ -32,14 +32,18 @@ public final class LaunchChannel {
     }
 
     public static Map<String, Object> readFrame(InputStream input) throws IOException {
-        return readFrame(input, false);
+        return readFrame(input, false, 1);
     }
 
     static Map<String, Object> readGameFrame(InputStream input) throws IOException {
-        return readFrame(input, true);
+        return readGameFrame(input, 1);
     }
 
-    private static Map<String, Object> readFrame(InputStream input, boolean game) throws IOException {
+    static Map<String, Object> readGameFrame(InputStream input, long version) throws IOException {
+        return readFrame(input, true, version);
+    }
+
+    private static Map<String, Object> readFrame(InputStream input, boolean game, long version) throws IOException {
         byte[] header = new byte[4];
         readFully(input, header, "frame header");
         long length = ((long) (header[0] & 0xff) << 24)
@@ -56,7 +60,7 @@ public final class LaunchChannel {
         Map<String, Object> frame;
         try {
             frame = Json.asObject(Json.parse(text));
-            validateEnvelope(frame, game);
+            validateEnvelope(frame, game, version);
         } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
             // Parser errors can contain input from the bootstrap, including the secret.
             throw new IOException("invalid launch channel JSON frame");
@@ -68,17 +72,21 @@ public final class LaunchChannel {
     }
 
     public static void writeFrame(OutputStream output, Map<String, Object> frame) throws IOException {
-        writeFrame(output, frame, false);
+        writeFrame(output, frame, false, 1);
     }
 
     static void writeGameFrame(OutputStream output, Map<String, Object> frame) throws IOException {
-        writeFrame(output, frame, true);
+        writeGameFrame(output, frame, 1);
     }
 
-    private static void writeFrame(OutputStream output, Map<String, Object> frame, boolean game) throws IOException {
+    static void writeGameFrame(OutputStream output, Map<String, Object> frame, long version) throws IOException {
+        writeFrame(output, frame, true, version);
+    }
+
+    private static void writeFrame(OutputStream output, Map<String, Object> frame, boolean game, long version) throws IOException {
         byte[] payload;
         try {
-            validateEnvelope(frame, game);
+            validateEnvelope(frame, game, version);
             CharsetEncoder encoder = StandardCharsets.UTF_8.newEncoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -128,10 +136,10 @@ public final class LaunchChannel {
         }
     }
 
-    private static void validateEnvelope(Map<String, Object> frame, boolean game) throws IOException {
+    private static void validateEnvelope(Map<String, Object> frame, boolean game, long expectedVersion) throws IOException {
         Object version = frame.get("v");
         Object type = frame.get("type");
-        if (!(version instanceof Long) || ((Long) version).longValue() != 1L
+        if (!(version instanceof Long) || ((Long) version).longValue() != expectedVersion
                 || !(type instanceof String) || ((String) type).isEmpty()) {
             throw new IOException("invalid launch channel envelope");
         }
