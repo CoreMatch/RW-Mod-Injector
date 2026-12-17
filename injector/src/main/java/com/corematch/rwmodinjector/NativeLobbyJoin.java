@@ -181,6 +181,19 @@ public final class NativeLobbyJoin {
         }
     }
 
+    static Socket connectNormal(LobbySnapshot.Row row) throws IOException {
+        String address = row.host + ":" + row.port;
+        try {
+            return (Socket) active.stockConnect.invokeExact(address, false);
+        } catch (IOException e) {
+            throw e;
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IOException("Native connection failed", e);
+        }
+    }
+
     interface RetryDial {
         Socket connect() throws IOException;
     }

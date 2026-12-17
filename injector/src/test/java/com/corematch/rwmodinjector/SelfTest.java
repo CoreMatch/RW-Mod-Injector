@@ -29,6 +29,7 @@ public final class SelfTest {
         launchChannelFrames();
         launchChannelClient();
         lobbySnapshots();
+        normalLobbyModes();
         manifestParse();
         failureClassification();
         if (failures > 0) {
@@ -99,6 +100,36 @@ public final class SelfTest {
             } catch (IOException expected) {
                 // The whole snapshot is rejected; no partial result can escape.
             }
+        }
+    }
+
+    private static void normalLobbyModes() {
+        Instant now = Instant.parse("2026-12-16T08:00:05Z");
+        String listing = "{\"schema_version\":1,\"observed_at\":\"2026-12-16T08:00:00Z\","
+                + "\"expires_at\":\"2026-12-16T08:00:15Z\",\"lobbies\":[{\"id\":\"gw01\","
+                + "\"label\":\"GW01\",\"host\":\"lobby.example.invalid\",\"port\":5123,"
+                + "\"players\":0,\"capacity\":10,\"game_version\":176,\"verification_version\":0}]}";
+        try {
+            LobbySnapshot normal = LobbySnapshot.parse(Json.parse(listing), now, 2, 15, true);
+            check(normal.rows.get(0).normal, "negotiated normal room uses stock mode");
+            LobbySnapshot enhanced = LobbySnapshot.parse(
+                    Json.parse(listing.replace("\"verification_version\":0", "\"verification_version\":2")),
+                    now, 2, 15, true);
+            check(!enhanced.rows.get(0).normal, "opted-in Enhanced room retains verification");
+            try {
+                enhanced.requireSameDestination(normal.rows.get(0));
+                check(false, "a room mode change must require a new selection");
+            } catch (IOException expected) {
+                // The previously confirmed stock mode is no longer available.
+            }
+        } catch (IOException e) {
+            check(false, "valid mixed-view lobby fixture rejected");
+        }
+        try {
+            LobbySnapshot.parse(Json.parse(listing), now, 2, 15);
+            check(false, "Enhanced-only directory must reject an unnegotiated normal entry");
+        } catch (IOException expected) {
+            // A normal entry requires explicit support for the mixed view.
         }
     }
 

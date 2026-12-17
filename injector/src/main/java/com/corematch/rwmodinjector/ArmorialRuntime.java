@@ -94,7 +94,11 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
             throw new IOException("Gyllir selection is no longer current");
         }
         LobbySnapshot fresh = authority.lobbies();
-        return admit(game.connect(fresh, fresh.requireSameDestination(selection)));
+        LobbySnapshot.Row destination = fresh.requireSameDestination(selection);
+        if (destination.normal) {
+            return NativeLobbyJoin.connectNormal(destination);
+        }
+        return admit(game.connect(fresh, destination));
     }
 
     @Override

@@ -25,7 +25,8 @@ final class LobbySnapshot {
 
     Row requireSameDestination(Row selection) throws IOException {
         for (Row row : rows) {
-            if (row.id.equals(selection.id) && row.host.equals(selection.host) && row.port == selection.port) {
+            if (row.id.equals(selection.id) && row.host.equals(selection.host) && row.port == selection.port
+                    && row.normal == selection.normal) {
                 return row;
             }
         }
@@ -48,6 +49,11 @@ final class LobbySnapshot {
     }
 
     static LobbySnapshot parse(Object data, Instant now, int verificationVersion, int maxAge) throws IOException {
+        return parse(data, now, verificationVersion, maxAge, false);
+    }
+
+    static LobbySnapshot parse(Object data, Instant now, int verificationVersion, int maxAge, boolean includeNormal)
+            throws IOException {
         try {
             Map<String, Object> snapshot = Json.asObject(data);
             if (verificationVersion == 0) {
@@ -73,7 +79,7 @@ final class LobbySnapshot {
             Set<String> labels = new HashSet<String>();
             Set<String> endpoints = new HashSet<String>();
             for (Object entry : entries) {
-                Row row = new Row(Json.asObject(entry), verificationVersion);
+                Row row = new Row(Json.asObject(entry), verificationVersion, includeNormal);
                 if (!ids.add(row.id) || !labels.add(row.label.toLowerCase(Locale.ROOT))
                         || !endpoints.add(row.host + ":" + row.port)) {
                     throw invalid();
@@ -111,14 +117,18 @@ final class LobbySnapshot {
         final int port;
         final int players;
         final int capacity;
+        final boolean normal;
 
-        private Row(Map<String, Object> row, int verificationVersion) throws IOException {
+        private Row(Map<String, Object> row, int verificationVersion, boolean includeNormal) throws IOException {
             if (verificationVersion == 0) {
                 requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version");
+                normal = false;
             } else {
                 requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version",
                         "verification_version");
-                if (!Long.valueOf(verificationVersion).equals(row.get("verification_version"))) {
+                Object version = row.get("verification_version");
+                normal = includeNormal && Long.valueOf(0).equals(version);
+                if (!normal && !Long.valueOf(verificationVersion).equals(version)) {
                     throw invalid();
                 }
             }
