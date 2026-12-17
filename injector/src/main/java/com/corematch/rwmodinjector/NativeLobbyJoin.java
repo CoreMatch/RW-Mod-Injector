@@ -166,7 +166,7 @@ public final class NativeLobbyJoin {
                 adapter.transfer.compareAndSet(redirect, null);
             }
         }
-        if (udp || confirmation == null || !confirmation.address.equals(address)
+        if (confirmation == null || (udp && !confirmation.selection.row.normal) || !confirmation.address.equals(address)
                 || !adapter.pending.compareAndSet(confirmation, null)
                 || !confirmation.selection.isCurrent(adapter.connector.revalidatesExpiredSelection())) {
             throw new IOException("Arena lobby selection expired. Refresh and try again.");
@@ -184,7 +184,8 @@ public final class NativeLobbyJoin {
     static Socket connectNormal(LobbySnapshot.Row row) throws IOException {
         String address = row.host + ":" + row.port;
         try {
-            return (Socket) active.stockConnect.invokeExact(address, false);
+            // The published game ingress is TCP, regardless of the local UDP preference.
+            return (Socket) active.stockConnect.invokeExact(address, true);
         } catch (IOException e) {
             throw e;
         } catch (RuntimeException | Error e) {
