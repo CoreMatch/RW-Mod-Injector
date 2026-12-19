@@ -65,7 +65,7 @@ final class NativeLobbyRows {
         if (snapshot != null) {
             for (LobbySnapshot.Row lobby : snapshot.rows) {
                 replacement.add(nativeRow(lobby));
-                ids.add(lobby.id);
+                ids.add(lobby.nativeId());
             }
         }
 
@@ -113,8 +113,8 @@ final class NativeLobbyRows {
     private Object nativeRow(LobbySnapshot.Row lobby) throws ReflectiveOperationException {
         Object row = rowConstructor.newInstance();
         // Match the stock parser's lobby profile; default flags disable LAN and URL/code actions.
-        String[] strings = {lobby.id, lobby.host, "", "176", "1.15", lobby.label,
-                "Lobby", "skirmish", "chat", Integer.toString(lobby.players), Integer.toString(lobby.capacity)};
+        String[] strings = {lobby.nativeId(), lobby.host, "", "176", "1.15", lobby.label,
+                lobby.enhancedOption ? "Lobby (Enhanced)" : "Lobby", "skirmish", "chat", Integer.toString(lobby.players), Integer.toString(lobby.capacity)};
         int[] numbers = {lobby.port, 176, lobby.players, lobby.capacity};
         for (int i = 0; i < text.length; i++) {
             text[i].set(row, strings[i]);

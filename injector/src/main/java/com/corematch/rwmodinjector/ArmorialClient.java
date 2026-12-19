@@ -23,6 +23,7 @@ final class ArmorialClient {
     private final String issuer;
     private final int directoryMaxAge;
     private final boolean includeNormalLobbies;
+    private final boolean alternateLobbyModes;
 
     ArmorialClient(URI apiRoot, int build) throws IOException {
         this.apiRoot = apiRoot;
@@ -37,7 +38,9 @@ final class ArmorialClient {
                 throw new IOException("Gyllir server is incompatible");
             }
             directoryMaxAge = (int) maxAge;
-            includeNormalLobbies = Json.asArray(metadata.get("capabilities")).contains("normal_lobbies_v1");
+            java.util.List<Object> capabilities = Json.asArray(metadata.get("capabilities"));
+            includeNormalLobbies = capabilities.contains("normal_lobbies_v1");
+            alternateLobbyModes = includeNormalLobbies && capabilities.contains("lobby_modes_v1");
         } catch (IllegalArgumentException e) {
             throw new IOException("invalid Gyllir metadata");
         }
@@ -75,9 +78,14 @@ final class ArmorialClient {
     }
 
     LobbySnapshot lobbies() throws IOException {
-        String route = includeNormalLobbies ? "v1/lobbies?view=all" : "v1/lobbies";
+        String route = "v1/lobbies";
+        if (alternateLobbyModes) {
+            route += "?view=modes";
+        } else if (includeNormalLobbies) {
+            route += "?view=all";
+        }
         return LobbySnapshot.parse(request(route, null, null, 65536), Instant.now(),
-                VERIFICATION_VERSION, directoryMaxAge, includeNormalLobbies);
+                VERIFICATION_VERSION, directoryMaxAge, includeNormalLobbies, alternateLobbyModes);
     }
 
     void approve(LaunchCredential credential, Map<String, Object> challenge) throws IOException {

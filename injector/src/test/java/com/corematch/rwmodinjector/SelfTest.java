@@ -112,6 +112,23 @@ public final class SelfTest {
         try {
             LobbySnapshot normal = LobbySnapshot.parse(Json.parse(listing), now, 2, 15, true);
             check(normal.rows.get(0).normal, "negotiated normal room uses stock mode");
+            String dualListing = listing.replace("\"verification_version\":0", "\"verification_version\":0,"
+                    + "\"alternate_verification_version\":2");
+            LobbySnapshot dual = LobbySnapshot.parse(Json.parse(dualListing), now, 2, 15, true, true);
+            check(dual.rows.size() == 2 && dual.rows.get(0).normal && !dual.rows.get(1).normal
+                    && dual.rows.get(1).enhancedOption
+                    && !dual.rows.get(0).nativeId().equals(dual.rows.get(1).nativeId()),
+                    "dual lobby must preserve Normal and expose a distinct Enhanced row");
+            try {
+                normal.requireSameDestination(dual.rows.get(1));
+                check(false, "withdrawn Enhanced choice must never become Normal");
+            } catch (IOException expected) {
+            }
+            try {
+                LobbySnapshot.parse(Json.parse(dualListing), now, 2, 15, true);
+                check(false, "legacy directory reader must reject an unnegotiated alternate mode");
+            } catch (IOException expected) {
+            }
             LobbySnapshot enhanced = LobbySnapshot.parse(
                     Json.parse(listing.replace("\"verification_version\":0", "\"verification_version\":2")),
                     now, 2, 15, true);

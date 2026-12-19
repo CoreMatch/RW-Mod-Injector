@@ -54,6 +54,11 @@ final class LobbySnapshot {
 
     static LobbySnapshot parse(Object data, Instant now, int verificationVersion, int maxAge, boolean includeNormal)
             throws IOException {
+        return parse(data, now, verificationVersion, maxAge, includeNormal, false);
+    }
+
+    static LobbySnapshot parse(Object data, Instant now, int verificationVersion, int maxAge, boolean includeNormal,
+                               boolean alternateLobbyModes) throws IOException {
         try {
             Map<String, Object> snapshot = Json.asObject(data);
             if (verificationVersion == 0) {
@@ -79,12 +84,15 @@ final class LobbySnapshot {
             Set<String> labels = new HashSet<String>();
             Set<String> endpoints = new HashSet<String>();
             for (Object entry : entries) {
-                Row row = new Row(Json.asObject(entry), verificationVersion, includeNormal);
+                Row row = new Row(Json.asObject(entry), verificationVersion, includeNormal, alternateLobbyModes);
                 if (!ids.add(row.id) || !labels.add(row.label.toLowerCase(Locale.ROOT))
                         || !endpoints.add(row.host + ":" + row.port)) {
                     throw invalid();
                 }
                 rows.add(row);
+                if (row.alternateEnhanced) {
+                    rows.add(new Row(row));
+                }
             }
             return new LobbySnapshot(expires, rows);
         } catch (IllegalArgumentException | DateTimeParseException e) {
@@ -118,14 +126,44 @@ final class LobbySnapshot {
         final int players;
         final int capacity;
         final boolean normal;
+        final boolean alternateEnhanced;
+        final boolean enhancedOption;
 
-        private Row(Map<String, Object> row, int verificationVersion, boolean includeNormal) throws IOException {
+        private Row(Row primary) {
+            id = primary.id;
+            label = primary.label;
+            host = primary.host;
+            port = primary.port;
+            players = primary.players;
+            capacity = primary.capacity;
+            normal = false;
+            alternateEnhanced = false;
+            enhancedOption = true;
+        }
+
+        String nativeId() {
+            return enhancedOption ? "gyllir-enhanced:" + id : id;
+        }
+
+        private Row(Map<String, Object> row, int verificationVersion, boolean includeNormal, boolean alternateLobbyModes)
+                throws IOException {
+            enhancedOption = false;
+            alternateEnhanced = row.containsKey("alternate_verification_version");
             if (verificationVersion == 0) {
                 requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version");
                 normal = false;
             } else {
-                requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version",
-                        "verification_version");
+                if (alternateEnhanced) {
+                    requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version",
+                            "verification_version", "alternate_verification_version");
+                    if (!alternateLobbyModes || !includeNormal || !Long.valueOf(0).equals(row.get("verification_version"))
+                            || !Long.valueOf(verificationVersion).equals(row.get("alternate_verification_version"))) {
+                        throw invalid();
+                    }
+                } else {
+                    requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version",
+                            "verification_version");
+                }
                 Object version = row.get("verification_version");
                 normal = includeNormal && Long.valueOf(0).equals(version);
                 if (!normal && !Long.valueOf(verificationVersion).equals(version)) {
