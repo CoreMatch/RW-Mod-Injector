@@ -15,6 +15,7 @@ import java.net.Socket;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,11 +26,12 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
-/** Keeps the original confirmation and worker, diverting only an Arena-row selection. */
+/** Reuses the native join UI and worker for managed rows, lobby codes and transfers. */
 public final class NativeLobbyJoin {
     private static final String ROOT = "com/corrodinggames/librocket/scripts/Root";
     private static final String NETWORK = "com/corrodinggames/rts/gameFramework/j/";
     private static final String ADAPTER = "com/corematch/rwmodinjector/NativeLobbyJoin";
+    private static final String SETTINGS = "com/corrodinggames/rts/gameFramework/SettingsEngine";
     private static final String DIAL = "(Ljava/lang/String;Z)Ljava/net/Socket;";
     private static final String REDIRECT = "(Ljava/util/ArrayList;Z)V";
     private static final String SEND = "(L" + NETWORK + "c;L" + NETWORK + "au;)V";
@@ -38,6 +40,14 @@ public final class NativeLobbyJoin {
 
     interface Connector {
         Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row row) throws IOException;
+
+        default boolean usesGyllirCodes() {
+            return false;
+        }
+
+        default Socket connectCode(String code) throws IOException {
+            throw new IOException("Lobby codes are unavailable.");
+        }
 
         default boolean revalidatesExpiredSelection() {
             return false;
@@ -76,6 +86,7 @@ public final class NativeLobbyJoin {
     private final Field joining;
     private final Field routeSelector;
     private final Field gameNetwork;
+    private final Field lastAddress;
     private final AtomicReference<Confirmation> pending = new AtomicReference<Confirmation>();
     private final AtomicReference<Transfer> transfer = new AtomicReference<Transfer>();
     private final AtomicReference<Retry> retry = new AtomicReference<Retry>();
@@ -104,6 +115,7 @@ public final class NativeLobbyJoin {
         joining.setAccessible(true);
         routeSelector = network.getField("L");
         gameNetwork = l.class.getField("bX");
+        lastAddress = load(SETTINGS, loader).getField("lastNetworkIP");
     }
 
     static synchronized void install(Instrumentation inst, Connector connector)
@@ -144,6 +156,23 @@ public final class NativeLobbyJoin {
         if (address == null || !address.startsWith(TOKEN_PREFIX) || address.length() != TOKEN_PREFIX.length() + 36
                 || address.indexOf('.') >= 0 || address.indexOf(':') >= 0) {
             adapter.retry.set(null);
+            if (adapter.connector.usesGyllirCodes() && address != null) {
+                String code = lobbyCode(address);
+                if (code != null) {
+                    adapter.pending.set(null);
+                    try {
+                        Object network = adapter.gameNetwork.get(l.B());
+                        Socket socket = adapter.connector.connectCode(code);
+                        adapter.routeSelector.set(network, null);
+                        return socket;
+                    } catch (IOException e) {
+                        throw new IOException("Gyllir lobby code is unavailable. Check the code and try again.");
+                    }
+                }
+                if (stockLookup(address)) {
+                    throw new IOException("Enter a Gyllir lobby code or a server address.");
+                }
+            }
             return (Socket) adapter.stockConnect.invokeExact(address, udp);
         }
         Retry retry = adapter.retry.get();
@@ -179,6 +208,72 @@ public final class NativeLobbyJoin {
         } catch (IOException e) {
             throw new IOException(adapter.connector.connectionFailure());
         }
+    }
+
+    public static String prepareDirectAddress(String address) {
+        if (!active.connector.usesGyllirCodes()) {
+            return address.trim();
+        }
+        String trimmed = trimCodeWhitespace(address);
+        if (trimmed.indexOf('/') >= 0 || trimmed.indexOf('\\') >= 0 || trimmed.startsWith(TOKEN_PREFIX)) {
+            return "get|";
+        }
+        return trimmed;
+    }
+
+    public static void saveDirectAddress(Object settings, String address) throws IllegalAccessException {
+        if (!active.connector.usesGyllirCodes() || (lobbyCode(address) == null && !stockLookup(address))) {
+            active.lastAddress.set(settings, address);
+        }
+    }
+
+    public static String describeAddress(String address) {
+        if (active.connector.usesGyllirCodes() && address != null
+                && (lobbyCode(address) != null || stockLookup(address) || address.startsWith(TOKEN_PREFIX))) {
+            return "[Gyllir]";
+        }
+        return address;
+    }
+
+    static String lobbyCode(String address) {
+        String trimmed = trimCodeWhitespace(address);
+        return trimmed.matches("[A-Za-z][0-9]{4}") ? trimmed.toUpperCase(Locale.ROOT) : null;
+    }
+
+    private static String trimCodeWhitespace(String address) {
+        int start = 0;
+        int end = address.length();
+        while (start < end && codeWhitespace(address.charAt(start))) {
+            start++;
+        }
+        while (start < end && codeWhitespace(address.charAt(end - 1))) {
+            end--;
+        }
+        return address.substring(start, end);
+    }
+
+    private static boolean codeWhitespace(char c) {
+        return (c >= 9 && c <= 13) || c == 0x85 || Character.isSpaceChar(c);
+    }
+
+    static boolean stockLookup(String address) {
+        String raw = address.trim();
+        if (raw.startsWith("[TCP]")) {
+            raw = raw.substring(5);
+        }
+        int hostEnd = raw.indexOf(':');
+        int slash = raw.indexOf('/');
+        if (hostEnd < 0 || (slash >= 0 && slash < hostEnd)) {
+            hostEnd = slash;
+        }
+        String host = (hostEnd < 0 ? raw : raw.substring(0, hostEnd)).toLowerCase(Locale.ROOT);
+        if (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
+        return raw.startsWith("get|") || host.endsWith(".relay") || host.equals("corrodinggames.com")
+                || host.endsWith(".corrodinggames.com")
+                || (raw.length() > 4 && raw.indexOf(':') < 0 && raw.indexOf('.') < 0 && raw.indexOf('/') < 0
+                    && raw.indexOf('\\') < 0 && !"localhost".equals(raw));
     }
 
     static Socket connectNormal(LobbySnapshot.Row row) throws IOException {
@@ -277,7 +372,7 @@ public final class NativeLobbyJoin {
             }
             return active.connector.reconnect(previous);
         }
-        return (Socket) active.stockConnect.invokeExact(address, udp);
+        return connect(address, udp);
     }
 
     public static void register(Object network, Object connection, Object packet) throws Throwable {
@@ -418,7 +513,7 @@ public final class NativeLobbyJoin {
             if (loader != expected || (!root && !network && !(NETWORK + "an").equals(name))) {
                 return null;
             }
-            int[] replacements = {0, 0, 0};
+            int[] replacements = {0, 0, 0, 0, 0, 0};
             ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             new ClassReader(original).accept(new ClassVisitor(Opcodes.ASM9, writer) {
                 @Override
@@ -428,7 +523,10 @@ public final class NativeLobbyJoin {
                     boolean redirect = network && "c".equals(method) && ("(L" + NETWORK + "au;)V").equals(desc);
                     boolean manual = network && "V".equals(method) && "()Z".equals(desc);
                     boolean registration = network && "h".equals(method) && ("(L" + NETWORK + "c;)V").equals(desc);
-                    boolean match = root ? "clickedServer".equals(method) && "(Ljava/lang/String;)V".equals(desc)
+                    boolean direct = root && "joinServerFromPopup".equals(method) && "(Ljava/lang/String;)V".equals(desc);
+                    boolean logAddress = root && "joinServer".equals(method) && "(Ljava/lang/String;)V".equals(desc);
+                    boolean match = root ? direct || logAddress
+                            || ("clickedServer".equals(method) && "(Ljava/lang/String;)V".equals(desc))
                             : network ? redirect || manual || registration : "run".equals(method) && "()V".equals(desc);
                     if (!match) {
                         return target;
@@ -474,8 +572,35 @@ public final class NativeLobbyJoin {
                         }
 
                         @Override
+                        public void visitFieldInsn(int opcode, String owner, String field, String descriptor) {
+                            if (direct && opcode == Opcodes.PUTFIELD && SETTINGS.equals(owner)
+                                    && "lastNetworkIP".equals(field) && "Ljava/lang/String;".equals(descriptor)) {
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "saveDirectAddress",
+                                        "(Ljava/lang/Object;Ljava/lang/String;)V", false);
+                                replacements[3]++;
+                                return;
+                            }
+                            super.visitFieldInsn(opcode, owner, field, descriptor);
+                        }
+
+                        @Override
                         public void visitMethodInsn(int opcode, String owner, String called, String descriptor,
                                                     boolean itf) {
+                            if (direct && opcode == Opcodes.INVOKEVIRTUAL && "java/lang/String".equals(owner)
+                                    && "trim".equals(called) && "()Ljava/lang/String;".equals(descriptor)) {
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "prepareDirectAddress",
+                                        "(Ljava/lang/String;)Ljava/lang/String;", false);
+                                replacements[4]++;
+                                return;
+                            }
+                            if (logAddress && opcode == Opcodes.INVOKEVIRTUAL && "java/lang/StringBuilder".equals(owner)
+                                    && "append".equals(called) && "(Ljava/lang/String;)Ljava/lang/StringBuilder;".equals(descriptor)) {
+                                // The first append writes the log label and the second writes the address.
+                                if (++replacements[5] == 2) {
+                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "describeAddress",
+                                            "(Ljava/lang/String;)Ljava/lang/String;", false);
+                                }
+                            }
                             if (registration && opcode == Opcodes.INVOKEVIRTUAL && (NETWORK + "ad").equals(owner)
                                     && "a".equals(called) && SEND.equals(descriptor)) {
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, ADAPTER, "register",
@@ -512,7 +637,8 @@ public final class NativeLobbyJoin {
                     };
                 }
             }, ClassReader.EXPAND_FRAMES);
-            if (replacements[0] != 1 || (network && (replacements[1] != 1 || replacements[2] != 1))) {
+            if (replacements[0] != 1 || (network && (replacements[1] != 1 || replacements[2] != 1))
+                    || (root && (replacements[3] != 1 || replacements[4] != 1 || replacements[5] != 2))) {
                 return null;
             }
             byte[] transformed = writer.toByteArray();

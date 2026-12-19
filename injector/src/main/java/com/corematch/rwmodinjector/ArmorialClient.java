@@ -24,6 +24,7 @@ final class ArmorialClient {
     private final int directoryMaxAge;
     private final boolean includeNormalLobbies;
     private final boolean alternateLobbyModes;
+    private final boolean lobbyCodes;
 
     ArmorialClient(URI apiRoot, int build) throws IOException {
         this.apiRoot = apiRoot;
@@ -41,6 +42,7 @@ final class ArmorialClient {
             java.util.List<Object> capabilities = Json.asArray(metadata.get("capabilities"));
             includeNormalLobbies = capabilities.contains("normal_lobbies_v1");
             alternateLobbyModes = includeNormalLobbies && capabilities.contains("lobby_modes_v1");
+            lobbyCodes = capabilities.contains("lobby_codes_v1");
         } catch (IllegalArgumentException e) {
             throw new IOException("invalid Gyllir metadata");
         }
@@ -88,6 +90,21 @@ final class ArmorialClient {
                 VERIFICATION_VERSION, directoryMaxAge, includeNormalLobbies, alternateLobbyModes);
     }
 
+    LobbySnapshot resolveLobbyCode(String code) throws IOException {
+        if (!lobbyCodes) {
+            throw new IOException("This Gyllir server cannot resolve lobby codes.");
+        }
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("code", code);
+        input.put("game_version", (long) build);
+        LobbySnapshot snapshot = LobbySnapshot.parse(request("v1/lobbies/resolve", null, input, 4096),
+                Instant.now(), VERIFICATION_VERSION, directoryMaxAge, includeNormalLobbies);
+        if (snapshot.rows.size() != 1) {
+            throw new IOException("Gyllir returned an invalid lobby code destination.");
+        }
+        return snapshot;
+    }
+
     void approve(LaunchCredential credential, Map<String, Object> challenge) throws IOException {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("launch_id", credential.launchId);
@@ -118,7 +135,9 @@ final class ArmorialClient {
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode(body.length);
                 connection.setRequestProperty("Content-Type", "application/json");
-                connection.setRequestProperty("Authorization", credential.authorization());
+                if (credential != null) {
+                    connection.setRequestProperty("Authorization", credential.authorization());
+                }
                 try (OutputStream writer = connection.getOutputStream()) {
                     writer.write(body);
                 }

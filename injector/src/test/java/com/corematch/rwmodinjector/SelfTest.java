@@ -30,6 +30,7 @@ public final class SelfTest {
         launchChannelClient();
         lobbySnapshots();
         normalLobbyModes();
+        directJoinCodes();
         manifestParse();
         failureClassification();
         if (failures > 0) {
@@ -43,6 +44,20 @@ public final class SelfTest {
         if (!cond) {
             failures++;
             System.err.println("FAIL: " + what);
+        }
+    }
+
+    private static void directJoinCodes() {
+        check("A0123".equals(NativeLobbyJoin.lobbyCode("\u3000a0123\u00a0")), "normalize an ASCII code");
+        check(NativeLobbyJoin.lobbyCode("A１２３４") == null, "reject non-ASCII digits");
+        check(NativeLobbyJoin.lobbyCode("A0123:5123") == null, "literal host and port is not a code");
+        for (String address : new String[]{"get|legacy", "a.relay", "[TCP]a.relay",
+                "a.relay.corrodinggames.com.:5123", "A12345"}) {
+            check(NativeLobbyJoin.stockLookup(address), "stop native Relay expansion " + address);
+        }
+        for (String address : new String[]{"localhost", "192.0.2.11:5123", "[2001:db8::1]:5123",
+                "lobby.test:5123", "lobby.test:5123/~hosted~ABCDEFGHIJABCDEFGHIJABCDEF"}) {
+            check(!NativeLobbyJoin.stockLookup(address), "preserve native address and trusted redirect " + address);
         }
     }
 

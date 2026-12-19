@@ -89,12 +89,31 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     }
 
     @Override
+    public boolean usesGyllirCodes() {
+        return true;
+    }
+
+    @Override
     public synchronized Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row selection) throws IOException {
+        requireAvailableConnection();
+        LobbySnapshot fresh = authority.lobbies();
+        return dial(fresh, fresh.requireSameDestination(selection));
+    }
+
+    @Override
+    public synchronized Socket connectCode(String code) throws IOException {
+        requireAvailableConnection();
+        LobbySnapshot fresh = authority.resolveLobbyCode(code);
+        return dial(fresh, fresh.rows.get(0));
+    }
+
+    private void requireAvailableConnection() throws IOException {
         if (!canTransfer() || (current != null && !current.socket.isClosed())) {
             throw new IOException("Gyllir selection is no longer current");
         }
-        LobbySnapshot fresh = authority.lobbies();
-        LobbySnapshot.Row destination = fresh.requireSameDestination(selection);
+    }
+
+    private Socket dial(LobbySnapshot fresh, LobbySnapshot.Row destination) throws IOException {
         if (destination.normal) {
             return NativeLobbyJoin.connectNormal(destination);
         }
