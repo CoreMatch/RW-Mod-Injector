@@ -25,10 +25,12 @@ public final class GyllirClientProbe {
     private static final StringBuilder log = new StringBuilder();
     private static String resultFile;
     private static int holdSeconds = 12;
+    private static String prompt = "";
 
     public static void premain(String args, Instrumentation instrumentation) {
         resultFile = System.getProperty("gyllir.probe.result", "/tmp/gyllir-probe.txt");
         holdSeconds = Integer.getInteger("gyllir.probe.hold", 12);
+        prompt = System.getProperty("gyllir.probe.prompt", "");
         Thread driver = new Thread(GyllirClientProbe::run, "gyllir-client-probe");
         driver.setDaemon(true);
         driver.start();
@@ -114,6 +116,12 @@ public final class GyllirClientProbe {
             record("socket.remote", outcome.remote);
             record("player", outcome.playerName);
             record("players", outcome.players);
+            record("serverinfo", serverInfo(game));
+            record("roster.summary", rosterSummary());
+            if (!prompt.isEmpty()) {
+                sendServerPrompt(ui, prompt);
+                record("prompt.sent", prompt);
+            }
 
             writeLog();
             Thread.sleep(holdSeconds * 1000L);
@@ -121,6 +129,8 @@ public final class GyllirClientProbe {
             Socket held = (Socket) field(game, "bX").getClass().getField("bv").get(field(game, "bX"));
             record("final.socketClosed", held != null && held.isClosed());
             record("final.players", roster());
+            record("final.roster.summary", rosterSummary());
+            record("final.serverinfo", serverInfo(game));
             onUi(ui, () -> {
                 try {
                     ElementDocument popup = ui.getRoot().getAlertOrPopup();
@@ -286,6 +296,59 @@ public final class GyllirClientProbe {
             record("info.html", info == null ? "" : info.getInnerRML().replace('\n', ' '));
         });
         return out;
+    }
+
+
+    private static String serverInfo(l game) {
+        try {
+            Object network = field(game, "bX");
+            Object info = field(network, "ay");
+            if (info == null) {
+                return "";
+            }
+            return "e=" + field(info, "e") + " i=" + field(info, "i") + " j=" + field(info, "j")
+                    + " k=" + field(info, "k") + " l=" + field(info, "l") + " m=" + field(info, "m")
+                    + " n=" + field(info, "n") + " o=" + field(info, "o") + " p=" + field(info, "p")
+                    + " q=" + field(info, "q");
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String rosterSummary() throws Exception {
+        String current = roster();
+        if (current.isEmpty()) {
+            return "empty";
+        }
+        int humans = 0;
+        int hosts = 0;
+        int nulls = 0;
+        int hostMarkersOnHumans = 0;
+        for (String entry : current.split("; ")) {
+            if (entry.startsWith("null|")) {
+                nulls++;
+            } else if (entry.contains("(HOST)")) {
+                hosts++;
+            } else {
+                humans++;
+                if (entry.contains("(HOST)")) {
+                    hostMarkersOnHumans++;
+                }
+            }
+        }
+        return "humans=" + humans + " hosts=" + hosts + " nulls=" + nulls
+                + " hostMarkersOnHumans=" + hostMarkersOnHumans;
+    }
+
+    private static void sendServerPrompt(ScriptEngine ui, String value) throws Exception {
+        ElementDocument popup = awaitPopup(ui, "Server Question", 10);
+        check(popup != null, "Server Question prompt did not open");
+        onUi(ui, () -> {
+            Element input = popup.getElementById("textInput");
+            check(input != null, "Server Question input is missing");
+            input.setValue(value);
+            ui.processScript("runRunnable(action_button_2);");
+        });
     }
 
     private static String roster() throws Exception {
