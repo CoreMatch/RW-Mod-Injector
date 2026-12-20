@@ -26,11 +26,13 @@ public final class GyllirClientProbe {
     private static String resultFile;
     private static int holdSeconds = 12;
     private static String prompt = "";
+    private static String snapshotFile = "";
 
     public static void premain(String args, Instrumentation instrumentation) {
         resultFile = System.getProperty("gyllir.probe.result", "/tmp/gyllir-probe.txt");
         holdSeconds = Integer.getInteger("gyllir.probe.hold", 12);
         prompt = System.getProperty("gyllir.probe.prompt", "");
+        snapshotFile = System.getProperty("gyllir.probe.snapshot", "");
         Thread driver = new Thread(GyllirClientProbe::run, "gyllir-client-probe");
         driver.setDaemon(true);
         driver.start();
@@ -124,7 +126,10 @@ public final class GyllirClientProbe {
             }
 
             writeLog();
-            Thread.sleep(holdSeconds * 1000L);
+            for (int second = 0; second < holdSeconds; second++) {
+                Thread.sleep(1000L);
+                writeSnapshot();
+            }
             // A final snapshot after the hold reports disconnect or roster changes.
             Socket held = (Socket) field(game, "bX").getClass().getField("bv").get(field(game, "bX"));
             record("final.socketClosed", held != null && held.isClosed());
@@ -312,6 +317,20 @@ public final class GyllirClientProbe {
                     + " q=" + field(info, "q");
         } catch (Throwable ignored) {
             return "";
+        }
+    }
+
+    private static void writeSnapshot() {
+        if (snapshotFile.isEmpty()) {
+            return;
+        }
+        try {
+            String value = "roster.summary=" + rosterSummary() + "\n"
+                    + "snapshot.players=" + roster() + "\n"
+                    + "snapshot.serverinfo=" + serverInfo(l.B()) + "\n";
+            Files.write(Paths.get(snapshotFile), value.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+            // Snapshot output is diagnostic only.
         }
     }
 
