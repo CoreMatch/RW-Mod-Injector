@@ -30,7 +30,7 @@ classpath="$game/game-lib.jar:$game/libs/*"
 mkdir -p "$work/classes" "$work/game" "$work/home"
 javac --release 8 -Xlint:-options -cp "$agent:$classpath" -d "$work/classes" \
   "$root/injector/src/test/java/com/corematch/rwmodinjector/ArmorialPreferencesProbe.java"
-printf 'Premain-Class: com.corematch.rwmodinjector.ArmorialPreferencesProbe\n' > "$work/manifest"
+printf 'Premain-Class: com.corematch.rwmodinjector.ArmorialPreferencesProbe\nCan-Retransform-Classes: true\n' > "$work/manifest"
 jar cfm "$work/probe.jar" "$work/manifest" -C "$work/classes" .
 
 cp -a -- "$game/assets" "$game/font" "$game/res" "$game/"*.so* "$work/game/"
