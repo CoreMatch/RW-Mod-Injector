@@ -13,8 +13,10 @@ import java.lang.reflect.Method;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,6 +31,8 @@ public final class GyllirClientProbe {
     private static String snapshotFile = "";
     private static String chat = "";
     private static int chatDelay = 0;
+    private static String commandFile = "";
+    private static int commandOffset = 0;
 
     public static void premain(String args, Instrumentation instrumentation) {
         resultFile = System.getProperty("gyllir.probe.result", "/tmp/gyllir-probe.txt");
@@ -37,6 +41,7 @@ public final class GyllirClientProbe {
         snapshotFile = System.getProperty("gyllir.probe.snapshot", "");
         chat = System.getProperty("gyllir.probe.chat", "");
         chatDelay = Integer.getInteger("gyllir.probe.chatDelay", 0);
+        commandFile = System.getProperty("gyllir.probe.commandFile", "");
         Thread driver = new Thread(GyllirClientProbe::run, "gyllir-client-probe");
         driver.setDaemon(true);
         driver.start();
@@ -146,6 +151,7 @@ public final class GyllirClientProbe {
             writeLog();
             for (int second = 0; second < holdSeconds; second++) {
                 Thread.sleep(1000L);
+                processCommands(ui);
                 writeSnapshot();
             }
             // A final snapshot after the hold reports disconnect or roster changes.
@@ -361,7 +367,8 @@ public final class GyllirClientProbe {
         try {
             String value = "roster.summary=" + rosterSummary() + "\n"
                     + "snapshot.players=" + roster() + "\n"
-                    + "snapshot.serverinfo=" + serverInfo(l.B()) + "\n";
+                    + "snapshot.serverinfo=" + serverInfo(l.B()) + "\n"
+                    + "snapshot.info.html=" + infoHtml() + "\n";
             Files.write(Paths.get(snapshotFile), value.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable ignored) {
             // Snapshot output is diagnostic only.
@@ -375,22 +382,24 @@ public final class GyllirClientProbe {
         }
         int humans = 0;
         int hosts = 0;
+        int humanHosts = 0;
         int nulls = 0;
-        int hostMarkersOnHumans = 0;
         for (String entry : current.split("; ")) {
             if (entry.startsWith("null|")) {
                 nulls++;
-            } else if (entry.contains("(HOST)")) {
-                hosts++;
+            } else if (entry.startsWith("System host|")) {
+                if (entry.contains("(HOST)")) {
+                    hosts++;
+                }
             } else {
                 humans++;
                 if (entry.contains("(HOST)")) {
-                    hostMarkersOnHumans++;
+                    humanHosts++;
                 }
             }
         }
         return "humans=" + humans + " hosts=" + hosts + " nulls=" + nulls
-                + " hostMarkersOnHumans=" + hostMarkersOnHumans;
+                + " hostMarkersOnHumans=" + humanHosts + " humanHosts=" + humanHosts;
     }
 
     private static void sendServerPrompt(ScriptEngine ui, String value) throws Exception {
@@ -425,6 +434,55 @@ public final class GyllirClientProbe {
             }
         }
         return names.toString();
+    }
+
+    private static String infoHtml() throws Exception {
+        ScriptEngine ui = ScriptEngine.getInstance();
+        if (ui == null) {
+            return "";
+        }
+        return onUiValue(ui, () -> {
+            Root root = ui.getRoot();
+            if (root == null || root.multiplayer == null) {
+                return "";
+            }
+            root.multiplayer.refreshUI();
+            Field rocketField = findField(root.multiplayer.getClass(), "libRocket");
+            rocketField.setAccessible(true);
+            Object rocket = rocketField.get(root.multiplayer);
+            Element info = rocket == null ? null
+                    : (Element) rocket.getClass().getMethod("getActiveElementById", String.class)
+                            .invoke(rocket, "infoDiv");
+            return info == null ? "" : info.getInnerRML().replace('\n', ' ');
+        });
+    }
+
+    private static void processCommands(ScriptEngine ui) throws Exception {
+        if (commandFile.isEmpty()) {
+            return;
+        }
+        Path path = Paths.get(commandFile);
+        if (!Files.exists(path)) {
+            return;
+        }
+        byte[] content = Files.readAllBytes(path);
+        if (content.length <= commandOffset) {
+            return;
+        }
+        int end = commandOffset;
+        while (end < content.length && content[end] != '\n') {
+            end++;
+        }
+        if (end >= content.length) {
+            return;
+        }
+        String line = new String(Arrays.copyOfRange(content, commandOffset, end), StandardCharsets.UTF_8).trim();
+        commandOffset = end + 1;
+        if (line.isEmpty()) {
+            return;
+        }
+        onUi(ui, () -> ui.getRoot().sendChatMessage(line));
+        record("command.sent", line);
     }
 
     private static void recordPopup(ScriptEngine ui) throws Exception {
