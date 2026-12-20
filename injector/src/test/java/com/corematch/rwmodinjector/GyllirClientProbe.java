@@ -54,7 +54,7 @@ public final class GyllirClientProbe {
                     record("direct.popup", ui.getRoot().getAlertOrPopup().getInnerRML().replace('\n', ' '));
                     ui.getRoot().joinServerFromPopup(value);
                 });
-                Thread.sleep(8000);
+                Thread.sleep(Math.max(8000L, holdSeconds * 1000L));
                 Object network = field(game, "bX");
                 Object socket = network.getClass().getField("bv").get(network);
                 record("stock.socket", String.valueOf(socket));
