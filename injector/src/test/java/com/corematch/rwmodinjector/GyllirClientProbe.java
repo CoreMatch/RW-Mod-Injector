@@ -48,6 +48,23 @@ public final class GyllirClientProbe {
             record("settings.path", settings.getClass().getMethod("getPreferencesPath").invoke(settings));
 
             onUi(ui, () -> ui.getRoot().open("multiplayerLobby.rml", null));
+            if ("stock".equals(action)) {
+                onUi(ui, () -> {
+                    ui.getRoot().directJoinPopup();
+                    record("direct.popup", ui.getRoot().getAlertOrPopup().getInnerRML().replace('\n', ' '));
+                    ui.getRoot().joinServerFromPopup(value);
+                });
+                Thread.sleep(8000);
+                Object network = field(game, "bX");
+                Object socket = network.getClass().getField("bv").get(network);
+                record("stock.socket", String.valueOf(socket));
+                onUi(ui, () -> {
+                    ElementDocument popup = ui.getRoot().getAlertOrPopup();
+                    record("stock.popup", popup == null ? "" : popup.getInnerRML().replace('\n', ' '));
+                });
+                finish("STOCK");
+                return;
+            }
             // Build 176's page onshow passes three arguments to the zero-argument helper;
             // click Refresh like a player to start the directory request.
             onUi(ui, () -> ui.processScript(
@@ -191,6 +208,7 @@ public final class GyllirClientProbe {
     private static Await awaitConnection(ScriptEngine ui, l game) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
         AtomicReference<String> popupError = new AtomicReference<String>();
+        long errorSeenAt = 0;
         Socket socket = null;
         while (System.nanoTime() < deadline) {
             Object network = field(game, "bX");
@@ -202,8 +220,13 @@ public final class GyllirClientProbe {
                 ElementDocument popup = ui.getRoot().getAlertOrPopup();
                 return popup == null ? "" : popup.getInnerRML();
             });
-            if (popupHtml != null && !popupHtml.isEmpty()) {
+            if (popupHtml != null && !popupHtml.isEmpty() && !popupHtml.contains("Connecting")) {
                 popupError.set(popupHtml.replace('\n', ' '));
+                if (errorSeenAt == 0) {
+                    errorSeenAt = System.nanoTime();
+                } else if (System.nanoTime() - errorSeenAt > TimeUnit.SECONDS.toNanos(2)) {
+                    break;
+                }
             }
             Thread.sleep(150);
         }
