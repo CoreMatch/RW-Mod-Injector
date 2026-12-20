@@ -27,12 +27,14 @@ public final class GyllirClientProbe {
     private static int holdSeconds = 12;
     private static String prompt = "";
     private static String snapshotFile = "";
+    private static String chat = "";
 
     public static void premain(String args, Instrumentation instrumentation) {
         resultFile = System.getProperty("gyllir.probe.result", "/tmp/gyllir-probe.txt");
         holdSeconds = Integer.getInteger("gyllir.probe.hold", 12);
         prompt = System.getProperty("gyllir.probe.prompt", "");
         snapshotFile = System.getProperty("gyllir.probe.snapshot", "");
+        chat = System.getProperty("gyllir.probe.chat", "");
         Thread driver = new Thread(GyllirClientProbe::run, "gyllir-client-probe");
         driver.setDaemon(true);
         driver.start();
@@ -123,6 +125,17 @@ public final class GyllirClientProbe {
             if (!prompt.isEmpty()) {
                 sendServerPrompt(ui, prompt);
                 record("prompt.sent", prompt);
+            }
+            if (!chat.isEmpty()) {
+                String[] commands = chat.split("\\|");
+                for (String command : commands) {
+                    if (command.isEmpty()) {
+                        continue;
+                    }
+                    onUi(ui, () -> ui.getRoot().sendChatMessage(command));
+                    record("chat.sent", command);
+                    Thread.sleep(1000L);
+                }
             }
 
             writeLog();
