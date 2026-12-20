@@ -1,7 +1,5 @@
 package com.corematch.rwmodinjector;
 
-import com.corrodinggames.rts.gameFramework.l;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.instrument.Instrumentation;
@@ -42,6 +40,12 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
             throw new IOException("Gyllir requires public api_root and credential_input settings");
         }
         URI root = canonicalRoot(config.getProperty("api_root", ""));
+        try {
+            RwPreferences.installHooks(instrumentation);
+        } catch (IOException | RuntimeException e) {
+            RwPreferences.release();
+            throw e;
+        }
         int build = detectBuild();
         ArmorialClient authority = new ArmorialClient(root, build);
         LaunchCredential credential = source.acquire(authority.context());
@@ -49,7 +53,6 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
         ArmorialRuntime runtime = new ArmorialRuntime(authority, credential, validated.expiresAt);
         try {
             ProfileNames.require(validated.profileName);
-            RwPreferences.installHooks(instrumentation);
             RwPreferences.prepare(validated.issuer, validated.profileId, validated.profileName);
         } catch (IOException | RuntimeException e) {
             RwPreferences.release();
@@ -73,7 +76,9 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
 
     private static int detectBuild() throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        URI jar = l.class.getProtectionDomain().getCodeSource().getLocation().toURI();
+        Class<?> game = Class.forName("com.corrodinggames.rts.gameFramework.l", false,
+                ArmorialRuntime.class.getClassLoader());
+        URI jar = game.getProtectionDomain().getCodeSource().getLocation().toURI();
         try (InputStream reader = Files.newInputStream(Paths.get(jar))) {
             byte[] buffer = new byte[16384];
             int count;

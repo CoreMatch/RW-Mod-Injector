@@ -41,7 +41,7 @@ import org.objectweb.asm.Opcodes;
  * The Original file is never modified. All online reads and writes are
  * redirected to the isolated file through the SettingsEngine hook.
  */
-final class RwPreferences {
+public final class RwPreferences {
     private static final String SETTINGS_CLASS = "com/corrodinggames/rts/gameFramework/SettingsEngine";
     private static final String NETWORK_CLASS = "com/corrodinggames/rts/gameFramework/j/ad";
     private static final String MULTIPLAYER_CLASS = "com/corrodinggames/librocket/scripts/Multiplayer";
@@ -501,7 +501,7 @@ final class RwPreferences {
         return out.toByteArray();
     }
 
-    static String hookPreferencesPath(String original) {
+    public static String hookPreferencesPath(String original) {
         RwPreferences preferences = active;
         if (preferences == null) {
             return original;
@@ -513,12 +513,12 @@ final class RwPreferences {
         return preferences.isolated.toString();
     }
 
-    static String enforcePlayerName(String input) {
+    public static String enforcePlayerName(String input) {
         RwPreferences preferences = active;
         return preferences == null ? input : preferences.name;
     }
 
-    static void pinClientId(Object network) {
+    public static void pinClientId(Object network) {
         RwPreferences preferences = active;
         if (preferences == null) {
             return;
@@ -540,7 +540,7 @@ final class RwPreferences {
         }
     }
 
-    static void forceUsernameUI(Object multiplayer) {
+    public static void forceUsernameUI(Object multiplayer) {
         RwPreferences preferences = active;
         if (preferences == null) {
             return;
@@ -558,7 +558,7 @@ final class RwPreferences {
         }
     }
 
-    static void lockUsernameElement(Object multiplayer) {
+    public static void lockUsernameElement(Object multiplayer) {
         RwPreferences preferences = active;
         if (preferences == null) {
             return;
@@ -700,13 +700,11 @@ final class RwPreferences {
                         changed[0] = true;
                         return new MethodVisitor(Opcodes.ASM9, target) {
                             @Override
-                            public void visitInsn(int opcode) {
-                                if (opcode == Opcodes.RETURN) {
-                                    super.visitVarInsn(Opcodes.ALOAD, 0);
-                                    super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "lockUsernameElement",
-                                            "(Ljava/lang/Object;)V", false);
-                                }
-                                super.visitInsn(opcode);
+                            public void visitCode() {
+                                super.visitCode();
+                                super.visitVarInsn(Opcodes.ALOAD, 0);
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, HOOKS, "lockUsernameElement",
+                                        "(Ljava/lang/Object;)V", false);
                             }
                         };
                     }
