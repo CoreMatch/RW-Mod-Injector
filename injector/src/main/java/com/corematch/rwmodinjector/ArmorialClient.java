@@ -53,7 +53,7 @@ final class ArmorialClient {
                 System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
     }
 
-    Instant validate(LaunchCredential credential) throws IOException {
+    Validated validate(LaunchCredential credential) throws IOException {
         if (!issuer.equals(credential.issuer)) {
             throw new IOException("Gyllir credential issuer mismatch");
         }
@@ -65,17 +65,33 @@ final class ArmorialClient {
         Map<String, Object> launch = request("v1/auth/validate", credential, input, 4096);
         try {
             Map<String, Object> profile = Json.asObject(launch.get("selected_profile"));
+            String profileId = Json.asString(profile.get("id"));
+            String profileName = Json.asString(profile.get("name"));
             String timestamp = Json.asString(launch.get("expires_at"));
             Instant expiry = Instant.parse(timestamp);
             if (launch.size() != 5 || profile.size() != 2 || !issuer.equals(launch.get("issuer"))
                     || !credential.launchId.equals(launch.get("launch_id")) || !Long.valueOf(build).equals(launch.get("game_version"))
-                    || !credential.profileId.equals(profile.get("id")) || Json.asString(profile.get("name")).isEmpty()
-                    || !timestamp.endsWith("Z") || !expiry.isAfter(Instant.now())) {
+                    || !ProfileNames.validProfileId(profileId) || !credential.profileId.equals(profileId)
+                    || profileName.isEmpty() || !timestamp.endsWith("Z") || !expiry.isAfter(Instant.now())) {
                 throw new IOException("invalid Gyllir validation response");
             }
-            return expiry;
+            return new Validated(issuer, profileId, profileName, expiry);
         } catch (IllegalArgumentException | DateTimeParseException e) {
             throw new IOException("invalid Gyllir validation response");
+        }
+    }
+
+    static final class Validated {
+        final String issuer;
+        final String profileId;
+        final String profileName;
+        final Instant expiresAt;
+
+        Validated(String issuer, String profileId, String profileName, Instant expiresAt) {
+            this.issuer = issuer;
+            this.profileId = profileId;
+            this.profileName = profileName;
+            this.expiresAt = expiresAt;
         }
     }
 

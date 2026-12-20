@@ -45,8 +45,16 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
         int build = detectBuild();
         ArmorialClient authority = new ArmorialClient(root, build);
         LaunchCredential credential = source.acquire(authority.context());
-        Instant expiry = authority.validate(credential);
-        ArmorialRuntime runtime = new ArmorialRuntime(authority, credential, expiry);
+        ArmorialClient.Validated validated = authority.validate(credential);
+        ArmorialRuntime runtime = new ArmorialRuntime(authority, credential, validated.expiresAt);
+        try {
+            ProfileNames.require(validated.profileName);
+            RwPreferences.prepare(validated.issuer, validated.profileId, validated.profileName);
+            RwPreferences.installHooks(instrumentation);
+        } catch (IOException | RuntimeException e) {
+            RwPreferences.release();
+            throw e;
+        }
         NativeLobbyJoin.install(instrumentation, runtime);
         NativeLobbyRefresh.install(instrumentation, authority::lobbies, true);
     }

@@ -26,7 +26,10 @@ public final class InjectorAgent {
                 ArmorialRuntime.start(args.substring(ARMORIAL.length()), inst, new StreamCredentialSource());
                 System.out.println("[RW-Mod-Injector] Armorial RW ready.");
             } catch (Throwable failure) {
-                System.err.println("[RW-Mod-Injector] Gyllir startup failed. Check the service and launch credentials.");
+                String reason = failure instanceof java.io.IOException && failure.getMessage() != null
+                        && !failure.getMessage().isEmpty()
+                        ? failure.getMessage() : "请重新启动 Armorial 并重试。";
+                System.err.println("[RW-Mod-Injector] Gyllir startup failed: " + reason);
                 System.exit(1);
             }
             return;

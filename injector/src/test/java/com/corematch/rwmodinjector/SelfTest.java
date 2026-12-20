@@ -31,6 +31,8 @@ public final class SelfTest {
         lobbySnapshots();
         normalLobbyModes();
         directJoinCodes();
+        profileNames();
+        preferencesIsolation();
         manifestParse();
         failureClassification();
         if (failures > 0) {
@@ -475,6 +477,85 @@ public final class SelfTest {
             return false;
         } catch (IllegalArgumentException expected) {
             return true;
+        }
+    }
+
+    private static void profileNames() {
+        for (String name : new String[]{"玩家", "A-B", "A.B", "星🐬", "🐬", "A_1", "12345678901234567890"}) {
+            check(ProfileNames.eligible(name), "profile name should be eligible: " + name);
+        }
+        for (String name : new String[]{"A", "123456789012345678901", "1234567890123456789🐬",
+                "A B", ".Pilot", "-Pilot", "_Pilot", " Pilot", "Pilot ", "\u3000Pilot",
+                "Pi\tlot", "Pi\nlot", "\ud800"}) {
+            check(!ProfileNames.eligible(name), "profile name should be rejected: " + name);
+        }
+        check("space".equals(ProfileNames.issue("A B")), "space classification");
+        check("edge_whitespace".equals(ProfileNames.issue("\u3000Pilot")), "unicode edge whitespace");
+        check("leading_punctuation".equals(ProfileNames.issue(".Pilot")), "leading punctuation");
+        check("too_long".equals(ProfileNames.issue("1234567890123456789🐬")), "UTF-16 length boundary");
+    }
+
+    private static void preferencesIsolation() {
+        java.nio.file.Path installation = null;
+        try {
+            installation = java.nio.file.Files.createTempDirectory("rw-preferences-self-test");
+            java.nio.file.Path original = installation.resolve("preferences.ini");
+            byte[] source = ("[settings]\nlastNetworkPlayerName:Original\nnetworkClientId:11111111-1111-1111-1111-111111111111\n"
+                    + "networkServerId:server-1\nvolume:7\n[keys]\nkeyBind:W\n").getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8);
+            java.nio.file.Files.write(original, source);
+            String profileId = "0123456789abcdef0123456789abcdef";
+            RwPreferences preferences = RwPreferences.prepareAt(installation, "gyllir.test", profileId, "星🐬");
+            java.nio.file.Path isolated = installation.resolve(".armorial-rw/profiles/gyllir.test/" + profileId
+                    + "/preferences.ini");
+            check(java.nio.file.Files.exists(isolated), "isolated preferences created");
+            byte[] originalAfter = java.nio.file.Files.readAllBytes(original);
+            check(java.util.Arrays.equals(source, originalAfter), "Original preferences stay byte-identical");
+            RwPreferences.Document document = RwPreferences.parse(java.nio.file.Files.readAllBytes(isolated));
+            check("星🐬".equals(document.playerName), "canonical player name written");
+            check("01234567-89ab-cdef-0123-456789abcdef".equals(document.clientId), "profile UUID written");
+            String rendered = new String(java.nio.file.Files.readAllBytes(isolated),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            check(rendered.contains("networkServerId:server-1") && rendered.contains("volume:7")
+                    && rendered.contains("keyBind:W"), "unrelated preferences preserved");
+            try {
+                RwPreferences.prepareAt(installation, "gyllir.test", profileId, "星🐬");
+                check(false, "concurrent use of one online profile must be refused");
+            } catch (IOException expected) {
+                check(true, "concurrent use of one online profile must be refused");
+            }
+            RwPreferences.release();
+            byte[] beforeRepeat = java.nio.file.Files.readAllBytes(isolated);
+            RwPreferences prepared = RwPreferences.prepareAt(installation, "gyllir.test", profileId, "星🐬");
+            check(prepared != null && java.util.Arrays.equals(beforeRepeat,
+                    java.nio.file.Files.readAllBytes(isolated)), "equal identity avoids rewriting the file");
+            RwPreferences.release();
+            RwPreferences.prepareAt(installation, "gyllir.test", profileId, "玩家");
+            RwPreferences.release();
+            check(java.nio.file.Files.exists(installation.resolve(
+                    ".armorial-rw/profiles/gyllir.test/" + profileId + "/preferences.previous.ini")),
+                    "replacement keeps a recoverable last good file");
+        } catch (IOException e) {
+            check(false, "preferences isolation self-test: " + e);
+        } finally {
+            RwPreferences.release();
+            if (installation != null) {
+                deleteTree(installation);
+            }
+        }
+    }
+
+    private static void deleteTree(java.nio.file.Path root) {
+        try (java.util.stream.Stream<java.nio.file.Path> paths = java.nio.file.Files.walk(root)) {
+            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    java.nio.file.Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Test cleanup only.
+                }
+            });
+        } catch (IOException ignored) {
+            // Test cleanup only.
         }
     }
 
