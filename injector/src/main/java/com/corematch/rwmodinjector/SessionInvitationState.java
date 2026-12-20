@@ -6,6 +6,7 @@ import java.lang.reflect.Field;
 import java.net.Socket;
 import java.security.ProtectionDomain;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -25,6 +26,7 @@ public final class SessionInvitationState {
     private static final Pattern CODE = Pattern.compile("^[A-Z][0-9]{4}$");
     private static final String NETWORK_CLASS = "com.corrodinggames.rts.gameFramework.j.ad";
     private static final String MULTIPLAYER_CLASS = "com.corrodinggames.librocket.scripts.Multiplayer";
+    private static final String CONNECTION_CLASS = "com/corrodinggames/rts/gameFramework/j/c";
 
     private static final Object LOCK = new Object();
     private static Socket boundSocket;
@@ -53,6 +55,7 @@ public final class SessionInvitationState {
         ClassLoader loader = SessionInvitationState.class.getClassLoader();
         Class<?> network = Class.forName(NETWORK_CLASS, false, loader);
         Class<?> multiplayer = Class.forName(MULTIPLAYER_CLASS, false, loader);
+        Class<?> connection = Class.forName(CONNECTION_CLASS.replace('/', '.'), false, loader);
         if (!hook.packetHook || !hook.uiHook) {
             for (Class<?> target : new Class<?>[]{network, multiplayer}) {
                 if (instrumentation.isModifiableClass(target)) {
@@ -60,7 +63,10 @@ public final class SessionInvitationState {
                 }
             }
         }
-        if (!hook.packetHook || !hook.uiHook) {
+        if (!hook.disconnectHook && instrumentation.isModifiableClass(connection)) {
+            instrumentation.retransformClasses(connection);
+        }
+        if (!hook.packetHook || !hook.uiHook || !hook.disconnectHook) {
             instrumentation.removeTransformer(hook);
             throw new java.io.IOException("Gyllir invitation hooks are unavailable for this game build");
         }
@@ -74,6 +80,96 @@ public final class SessionInvitationState {
             boundGeneration = null;
             lastRevision = 0;
             active = null;
+        }
+    }
+
+    /**
+     * Called when the game handles a remote disconnect on a connection. The
+     * invitation extension owns the room prompt and upper-right code, so a
+     * lost server connection must cancel them and present the localized
+     * recovery message instead of leaving stale room UI behind.
+     */
+    public static void onRemoteDisconnect(Object connection) {
+        Socket source = socketOf(connection);
+        if (source == null) {
+            return;
+        }
+        boolean owned;
+        synchronized (LOCK) {
+            owned = boundSocket != null && boundSocket == source;
+        }
+        if (!owned) {
+            return;
+        }
+        clear();
+        scheduleRecovery();
+    }
+
+    private static Socket socketOf(Object connection) {
+        if (connection == null) {
+            return null;
+        }
+        try {
+            Field socket = findField(connection.getClass(), "d");
+            socket.setAccessible(true);
+            Object value = socket.get(connection);
+            return value instanceof Socket ? (Socket) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void scheduleRecovery() {
+        try {
+            ClassLoader loader = SessionInvitationState.class.getClassLoader();
+            Class<?> engineClass = Class.forName("com.corrodinggames.librocket.scripts.ScriptEngine", false, loader);
+            Object engine = engineClass.getMethod("getInstance").invoke(null);
+            if (engine == null) {
+                return;
+            }
+            engineClass.getMethod("addRunnableToQueue", Runnable.class).invoke(engine,
+                    (Runnable) () -> showRecovery(engine));
+        } catch (Throwable ignored) {
+            // The native game still reports the disconnect if the UI is unavailable.
+        }
+    }
+
+    private static void showRecovery(Object engine) {
+        try {
+            Object root = engine.getClass().getMethod("getRoot").invoke(engine);
+            if (root == null) {
+                return;
+            }
+            Object popup = root.getClass().getMethod("getAlertOrPopup").invoke(root);
+            String html = "";
+            if (popup != null) {
+                Object value = popup.getClass().getMethod("getInnerRML").invoke(popup);
+                html = value instanceof String ? (String) value : "";
+            }
+            String lower = html.toLowerCase(Locale.ROOT);
+            boolean login = lower.contains("login") || lower.contains("sign in")
+                    || lower.contains("password") || lower.contains("email")
+                    || lower.contains("登录") || lower.contains("密码") || lower.contains("邮箱");
+            boolean roomPrompt = popup != null && !login && (html.contains("Server Question")
+                    || html.contains("Direct Join") || lower.contains("invitation code")
+                    || html.contains("邀请码") || lower.contains("create a room"));
+            if (roomPrompt) {
+                root.getClass().getMethod("closePopupOnly").invoke(root);
+            }
+            Object multiplayer = root.getClass().getField("multiplayer").get(root);
+            if (multiplayer != null) {
+                try {
+                    multiplayer.getClass().getMethod("refreshUI").invoke(multiplayer);
+                } catch (Throwable ignored) {
+                    // The screen may already be leaving the battleroom.
+                }
+            }
+            if (popup == null || roomPrompt) {
+                root.getClass().getMethod("showAlert", String.class)
+                        .invoke(root, Localized.message("invitation.recovery"));
+            }
+        } catch (Throwable ignored) {
+            // Never let presentation failure affect disconnect handling.
         }
     }
 
@@ -348,9 +444,21 @@ public final class SessionInvitationState {
         }
     }
 
+    private static Field findField(Class<?> type, String name) throws NoSuchFieldException {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            try {
+                return current.getDeclaredField(name);
+            } catch (NoSuchFieldException ignored) {
+                // Continue with the superclass.
+            }
+        }
+        throw new NoSuchFieldException(name);
+    }
+
     private static final class InvitationHook implements ClassFileTransformer {
         volatile boolean packetHook;
         volatile boolean uiHook;
+        volatile boolean disconnectHook;
 
         @Override
         public byte[] transform(ClassLoader loader, String name, Class<?> type, ProtectionDomain domain,
@@ -363,6 +471,9 @@ public final class SessionInvitationState {
             }
             if (MULTIPLAYER_CLASS.replace('.', '/').equals(name)) {
                 return hookUi(original);
+            }
+            if (CONNECTION_CLASS.equals(name)) {
+                return hookDisconnect(original);
             }
             return null;
         }
@@ -403,6 +514,37 @@ public final class SessionInvitationState {
                 return null;
             }
             packetHook = true;
+            return writer.toByteArray();
+        }
+
+        private byte[] hookDisconnect(byte[] original) {
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            boolean[] replaced = {false};
+            new ClassReader(original).accept(new ClassVisitor(Opcodes.ASM9, writer) {
+                @Override
+                public MethodVisitor visitMethod(int access, String method, String desc, String signature,
+                                                 String[] exceptions) {
+                    MethodVisitor target = super.visitMethod(access, method, desc, signature, exceptions);
+                    if (!"a".equals(method) || !"(ZZLjava/lang/String;)V".equals(desc)) {
+                        return target;
+                    }
+                    replaced[0] = true;
+                    return new MethodVisitor(Opcodes.ASM9, target) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            super.visitVarInsn(Opcodes.ALOAD, 0);
+                            super.visitMethodInsn(Opcodes.INVOKESTATIC,
+                                    "com/corematch/rwmodinjector/SessionInvitationState", "onRemoteDisconnect",
+                                    "(Ljava/lang/Object;)V", false);
+                        }
+                    };
+                }
+            }, ClassReader.EXPAND_FRAMES);
+            if (!replaced[0]) {
+                return null;
+            }
+            disconnectHook = true;
             return writer.toByteArray();
         }
 
