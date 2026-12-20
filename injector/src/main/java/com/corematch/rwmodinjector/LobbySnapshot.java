@@ -13,7 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** A fully validated Arena directory response, ready for native list publication. */
+/** A fully validated Gyllir directory response, ready for native list publication. */
 final class LobbySnapshot {
     final Instant expiresAt;
     final List<Row> rows;
@@ -23,10 +23,13 @@ final class LobbySnapshot {
         this.rows = Collections.unmodifiableList(rows);
     }
 
+    static LobbySnapshot directory(Instant expiresAt, List<Row> rows) {
+        return new LobbySnapshot(expiresAt, new ArrayList<Row>(rows));
+    }
+
     Row requireSameDestination(Row selection) throws IOException {
         for (Row row : rows) {
-            if (row.id.equals(selection.id) && row.host.equals(selection.host) && row.port == selection.port
-                    && row.normal == selection.normal) {
+            if (row.sameDestination(selection)) {
                 return row;
             }
         }
@@ -100,6 +103,67 @@ final class LobbySnapshot {
         }
     }
 
+    /** Strict decoder for one Gyllir /v1/directory/browse page. */
+    static DirectoryPage parseDirectoryPage(Object data, Instant now, int maxAge, String expectedIssuer)
+            throws IOException {
+        try {
+            Map<String, Object> page = Json.asObject(data);
+            if (page.size() != 5 && page.size() != 6) {
+                throw invalid();
+            }
+            for (String field : new String[]{"issuer", "observed_at", "expires_at", "snapshot_id", "rows"}) {
+                if (!page.containsKey(field)) {
+                    throw invalid();
+                }
+            }
+            if (page.size() == 6 && !page.containsKey("next_cursor")) {
+                throw invalid();
+            }
+            String issuer = Json.asString(page.get("issuer"));
+            if (!issuer.equals(expectedIssuer)) {
+                throw invalid();
+            }
+            Instant observed = readTime(page.get("observed_at"));
+            Instant expires = readTime(page.get("expires_at"));
+            if (observed.isAfter(now) || !expires.isAfter(now)
+                    || Duration.between(observed, expires).compareTo(Duration.ofSeconds(maxAge)) > 0) {
+                throw invalid();
+            }
+            String snapshotId = Json.asString(page.get("snapshot_id"));
+            if (!LaunchChannel.isCanonicalOpaque(snapshotId)) {
+                throw invalid();
+            }
+            List<Object> entries = Json.asArray(page.get("rows"));
+            if (entries.size() > 64) {
+                throw invalid();
+            }
+            List<Row> rows = new ArrayList<Row>(entries.size());
+            Set<String> rowIds = new HashSet<String>();
+            for (Object entry : entries) {
+                Row row = Row.directory(Json.asObject(entry), snapshotId);
+                if (row == null) {
+                    // A v3 row without the required public_entry_id is an
+                    // incompatible source; do not advertise it as joinable.
+                    continue;
+                }
+                if (!rowIds.add(row.rowId)) {
+                    throw invalid();
+                }
+                rows.add(row);
+            }
+            String cursor = null;
+            if (page.containsKey("next_cursor")) {
+                cursor = Json.asString(page.get("next_cursor"));
+                if (cursor.isEmpty() || cursor.length() > 512) {
+                    throw invalid();
+                }
+            }
+            return new DirectoryPage(issuer, snapshotId, expires, cursor, rows);
+        } catch (IllegalArgumentException | DateTimeParseException e) {
+            throw invalid();
+        }
+    }
+
     private static Instant readTime(Object value) throws IOException {
         String text = Json.asString(value);
         if (!text.endsWith("Z")) {
@@ -118,37 +182,97 @@ final class LobbySnapshot {
         return new IOException("invalid Arena lobby snapshot");
     }
 
+    static final class DirectoryPage {
+        final String issuer;
+        final String snapshotId;
+        final Instant expiresAt;
+        final String nextCursor;
+        final List<Row> rows;
+
+        DirectoryPage(String issuer, String snapshotId, Instant expiresAt, String nextCursor, List<Row> rows) {
+            this.issuer = issuer;
+            this.snapshotId = snapshotId;
+            this.expiresAt = expiresAt;
+            this.nextCursor = nextCursor;
+            this.rows = Collections.unmodifiableList(rows);
+        }
+    }
+
     static final class Row {
         final String id;
+        final String rowId;
+        final String kind;
         final String label;
+        final String destinationLabel;
+        final String generation;
         final String host;
         final int port;
         final int players;
         final int capacity;
+        final String mode;
+        final int transportRevision;
+        final String publicEntry;
+        final String snapshotId;
+        final boolean directory;
         final boolean normal;
         final boolean alternateEnhanced;
         final boolean enhancedOption;
 
         private Row(Row primary) {
             id = primary.id;
+            rowId = primary.rowId;
+            kind = primary.kind;
             label = primary.label;
+            destinationLabel = primary.destinationLabel;
+            generation = primary.generation;
             host = primary.host;
             port = primary.port;
             players = primary.players;
             capacity = primary.capacity;
+            mode = "enhanced";
+            transportRevision = primary.transportRevision;
+            publicEntry = primary.publicEntry;
+            snapshotId = primary.snapshotId;
+            directory = primary.directory;
             normal = false;
             alternateEnhanced = false;
             enhancedOption = true;
         }
 
         String nativeId() {
+            if (directory) {
+                return "gyllir:" + rowId;
+            }
             return enhancedOption ? "gyllir-enhanced:" + id : id;
+        }
+
+        boolean sameDestination(Row other) {
+            if (other == null || directory != other.directory) {
+                return false;
+            }
+            if (directory) {
+                return rowId.equals(other.rowId) && generation.equals(other.generation)
+                        && host.equals(other.host) && port == other.port
+                        && mode.equals(other.mode) && transportRevision == other.transportRevision
+                        && publicEntry.equals(other.publicEntry);
+            }
+            return id.equals(other.id) && host.equals(other.host) && port == other.port
+                    && normal == other.normal;
         }
 
         private Row(Map<String, Object> row, int verificationVersion, boolean includeNormal, boolean alternateLobbyModes)
                 throws IOException {
             enhancedOption = false;
             alternateEnhanced = row.containsKey("alternate_verification_version");
+            directory = false;
+            rowId = "";
+            kind = "";
+            destinationLabel = "";
+            generation = "";
+            mode = "";
+            transportRevision = 0;
+            publicEntry = "";
+            snapshotId = "";
             if (verificationVersion == 0) {
                 requireFields(row, "id", "label", "host", "port", "players", "capacity", "game_version");
                 normal = false;
@@ -186,6 +310,106 @@ final class LobbySnapshot {
             players = (int) count;
             capacity = (int) max;
         }
+
+        static Row directory(Map<String, Object> row, String snapshotId) throws IOException {
+            Set<String> required = new HashSet<String>(Arrays.asList(
+                    "row_id", "kind", "label", "destination_label", "generation", "host", "port",
+                    "players", "capacity", "game_version", "mode", "transport_revision"));
+            if (row.size() != required.size() && row.size() != required.size() + 1) {
+                throw invalid();
+            }
+            if (!row.keySet().containsAll(required)) {
+                throw invalid();
+            }
+            if (row.size() == required.size() + 1 && !row.containsKey("public_entry_id")) {
+                throw invalid();
+            }
+            String rowId = Json.asString(row.get("row_id"));
+            if (!LaunchChannel.isCanonicalOpaque(rowId)) {
+                throw invalid();
+            }
+            String kind = Json.asString(row.get("kind"));
+            if (!"public_lobby".equals(kind) && !"player_room".equals(kind) && !"delegated_room".equals(kind)) {
+                throw invalid();
+            }
+            String label = Json.asString(row.get("label"));
+            String destinationLabel = Json.asString(row.get("destination_label"));
+            if (!validLabel(label) || !validLabel(destinationLabel)) {
+                throw invalid();
+            }
+            String generation = Json.asString(row.get("generation"));
+            if (!validOpaqueText(generation, 128)) {
+                throw invalid();
+            }
+            LaunchChannel.requireHost(row.get("host"));
+            LaunchChannel.requirePort(row.get("port"));
+            String host = Json.asString(row.get("host"));
+            int port = (int) Json.asLong(row.get("port"));
+            long count = Json.asLong(row.get("players"));
+            long max = Json.asLong(row.get("capacity"));
+            if (Json.asLong(row.get("game_version")) != 176 || count < 0 || max <= 0 || count > max
+                    || max > Integer.MAX_VALUE) {
+                throw invalid();
+            }
+            String mode = Json.asString(row.get("mode"));
+            if (!"normal".equals(mode) && !"enhanced".equals(mode)) {
+                throw invalid();
+            }
+            long revision = Json.asLong(row.get("transport_revision"));
+            if (revision != 2 && revision != 3) {
+                throw invalid();
+            }
+            String publicEntry = "";
+            if (row.containsKey("public_entry_id")) {
+                publicEntry = Json.asString(row.get("public_entry_id"));
+                if (!validOpaqueText(publicEntry, 64)) {
+                    throw invalid();
+                }
+            } else if (revision == 3) {
+                return null;
+            }
+            if (revision == 3 && publicEntry.isEmpty()) {
+                return null;
+            }
+            return new Row(rowId, kind, label, destinationLabel, generation, host, port, (int) count,
+                    (int) max, mode, (int) revision, publicEntry, snapshotId);
+        }
+
+        private Row(String rowId, String kind, String label, String destinationLabel, String generation,
+                    String host, int port, int players, int capacity, String mode, int transportRevision,
+                    String publicEntry, String snapshotId) {
+            id = rowId;
+            this.rowId = rowId;
+            this.kind = kind;
+            this.label = label;
+            this.destinationLabel = destinationLabel;
+            this.generation = generation;
+            this.host = host;
+            this.port = port;
+            this.players = players;
+            this.capacity = capacity;
+            this.mode = mode;
+            this.transportRevision = transportRevision;
+            this.publicEntry = publicEntry;
+            this.snapshotId = snapshotId;
+            directory = true;
+            normal = "normal".equals(mode);
+            alternateEnhanced = false;
+            enhancedOption = false;
+        }
+    }
+
+    private static boolean validOpaqueText(String value, int limit) {
+        if (value.isEmpty() || value.length() > limit) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x21 || c > 0x7e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean validLabel(String label) {

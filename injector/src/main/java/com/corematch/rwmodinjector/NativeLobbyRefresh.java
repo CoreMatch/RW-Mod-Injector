@@ -49,25 +49,39 @@ public final class NativeLobbyRefresh {
 
     static synchronized void install(Instrumentation instrumentation, Directory directory)
             throws ReflectiveOperationException, IOException {
-        install(instrumentation, directory, false);
+        install(instrumentation, directory, false, false);
     }
 
     static synchronized void install(Instrumentation instrumentation, Directory directory, boolean supersede)
+            throws ReflectiveOperationException, IOException {
+        install(instrumentation, directory, supersede, false);
+    }
+
+    static synchronized void install(Instrumentation instrumentation, Directory directory, boolean supersede,
+                                     boolean gyllirServices)
             throws ReflectiveOperationException, IOException {
         if (active != null) {
             throw new IOException("Arena list hook already installed");
         }
         ClassLoader loader = NativeLobbyRefresh.class.getClassLoader();
-        LoaderHook hook = new LoaderHook();
-        instrumentation.addTransformer(hook);
+        LoaderHook hook = new LoaderHook(gyllirServices);
+        instrumentation.addTransformer(hook, true);
         try {
-            Class.forName(TARGET.replace('/', '.'), false, loader);
+            Class<?> target = Class.forName(TARGET.replace('/', '.'), false, loader);
+            if (!hook.installed && instrumentation.isModifiableClass(target)) {
+                try {
+                    instrumentation.retransformClasses(target);
+                } catch (java.lang.instrument.UnmodifiableClassException e) {
+                    throw new IOException("Arena list hook class is not modifiable", e);
+                }
+            }
             if (!hook.installed) {
                 throw new IOException("Arena list hook unavailable for this game build");
             }
             active = new NativeLobbyRefresh(loader, directory, supersede);
-        } finally {
+        } catch (IOException | ReflectiveOperationException | RuntimeException e) {
             instrumentation.removeTransformer(hook);
+            throw e;
         }
     }
 
@@ -164,7 +178,12 @@ public final class NativeLobbyRefresh {
     }
 
     private static final class LoaderHook implements ClassFileTransformer {
+        private final boolean gyllirServices;
         volatile boolean installed;
+
+        LoaderHook(boolean gyllirServices) {
+            this.gyllirServices = gyllirServices;
+        }
 
         @Override
         public byte[] transform(ClassLoader loader, String name, Class<?> type,
@@ -172,13 +191,24 @@ public final class NativeLobbyRefresh {
             if (!TARGET.equals(name) || loader != NativeLobbyRefresh.class.getClassLoader()) {
                 return null;
             }
-            ClassWriter writer = new ClassWriter(0);
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             boolean[] replaced = {false};
             new ClassReader(original).accept(new ClassVisitor(Opcodes.ASM9, writer) {
                 @Override
                 public MethodVisitor visitMethod(int access, String method, String desc,
                                                  String signature, String[] exceptions) {
                     MethodVisitor target = super.visitMethod(access, method, desc, signature, exceptions);
+                    if (gyllirServices && OfficialServices.isBlocked(method, desc)) {
+                        return new MethodVisitor(Opcodes.ASM9, null) {
+                            @Override
+                            public void visitEnd() {
+                                target.visitCode();
+                                OfficialServices.emitDefault(target, desc);
+                                target.visitMaxs(1, 1);
+                                target.visitEnd();
+                            }
+                        };
+                    }
                     if (!"a".equals(method) || !CALLBACK.equals(desc) || (access & Opcodes.ACC_STATIC) == 0) {
                         return target;
                     }

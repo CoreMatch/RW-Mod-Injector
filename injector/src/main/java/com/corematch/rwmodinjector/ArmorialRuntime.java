@@ -17,18 +17,27 @@ import javax.net.ssl.SSLSocketFactory;
 final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     private static final String BUILD_176_SHA256 =
             "8a550a37e2d8a5430866090d4e7d5892f9010b47f52a5a09350fc66c620deec9";
+    private static final String INVITATION_CAPABILITY = "~ext~session_invitation_state_v1";
 
-    private final ArenaGameConnection game;
+    private final ArenaGameConnection gameV2;
+    private final DestinationConnection gameV3;
     private final ArmorialClient authority;
+    private final LaunchCredential credential;
     private final Instant expiresAt;
-    private ArenaGameConnection.Admitted current;
+    private ArenaGameConnection.Admitted currentV2;
+    private DestinationConnection.Admitted currentV3;
+    private Socket currentSocket;
+    private String routeQuery;
     private boolean registered;
 
     private ArmorialRuntime(ArmorialClient authority, LaunchCredential credential, Instant expiresAt) {
         this.authority = authority;
+        this.credential = credential;
         this.expiresAt = expiresAt;
-        game = new ArenaGameConnection((SSLSocketFactory) SSLSocketFactory.getDefault(),
+        gameV2 = new ArenaGameConnection((SSLSocketFactory) SSLSocketFactory.getDefault(),
                 request -> authority.approve(credential, request), ArmorialClient.VERIFICATION_VERSION);
+        gameV3 = new DestinationConnection((SSLSocketFactory) SSLSocketFactory.getDefault(),
+                request -> authority.approveDestination(credential, request));
     }
 
     static void start(String configPath, Instrumentation instrumentation, CredentialSource source) throws Exception {
@@ -59,7 +68,8 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
             throw e;
         }
         NativeLobbyJoin.install(instrumentation, runtime);
-        NativeLobbyRefresh.install(instrumentation, authority::lobbies, true);
+        NativeLobbyRefresh.install(instrumentation, authority::lobbies, true, true);
+        SessionInvitationState.install(instrumentation);
     }
 
     static URI canonicalRoot(String value) throws IOException {
@@ -107,30 +117,98 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     }
 
     @Override
+    public String routeQuery() {
+        return routeQuery;
+    }
+
+    @Override
     public synchronized Socket connect(LobbySnapshot snapshot, LobbySnapshot.Row selection) throws IOException {
         requireAvailableConnection();
+        if (authority.usesDirectory()) {
+            return dialSelection(authority.selectDirectoryRow(snapshot, selection));
+        }
         LobbySnapshot fresh = authority.lobbies();
-        return dial(fresh, fresh.requireSameDestination(selection));
+        return dialLegacy(fresh, fresh.requireSameDestination(selection));
     }
 
     @Override
     public synchronized Socket connectCode(String code) throws IOException {
         requireAvailableConnection();
+        if (authority.usesDirectory()) {
+            return dialSelection(authority.resolveInvitation(code));
+        }
         LobbySnapshot fresh = authority.resolveLobbyCode(code);
-        return dial(fresh, fresh.rows.get(0));
+        return dialLegacy(fresh, fresh.rows.get(0));
     }
 
     private void requireAvailableConnection() throws IOException {
-        if (!canTransfer() || (current != null && !current.socket.isClosed())) {
-            throw new IOException("Gyllir selection is no longer current");
+        if (!canTransfer() || (currentSocket != null && !currentSocket.isClosed())) {
+            throw new IOException(Localized.message("invitation.unavailable"));
         }
     }
 
-    private Socket dial(LobbySnapshot fresh, LobbySnapshot.Row destination) throws IOException {
+    private Socket dialLegacy(LobbySnapshot fresh, LobbySnapshot.Row destination) throws IOException {
+        SessionInvitationState.clear();
+        routeQuery = null;
         if (destination.normal) {
-            return NativeLobbyJoin.connectNormal(destination);
+            Socket socket = NativeLobbyJoin.connectNormal(destination);
+            adoptNormal(socket);
+            return socket;
         }
-        return admit(game.connect(fresh, destination));
+        ArenaGameConnection.Admitted admitted = gameV2.connect(fresh, destination);
+        adoptV2(admitted);
+        return admitted.socket;
+    }
+
+    private Socket dialSelection(ArmorialClient.SelectionResult selected) throws IOException {
+        SessionInvitationState.clear();
+        if ("normal".equals(selected.mode)) {
+            if (selected.transportRevision != 2 && selected.transportRevision != 0) {
+                throw new IOException(Localized.message("invitation.incompatibleBuild"));
+            }
+            routeQuery = INVITATION_CAPABILITY + " ~sel~" + selected.selection;
+            Socket socket = NativeLobbyJoin.connectNormal(selected.host, selected.port);
+            adoptNormal(socket);
+            return socket;
+        }
+        if (selected.transportRevision == 3) {
+            if (selected.publicEntry.isEmpty()) {
+                throw new IOException(Localized.message("invitation.incompatibleBuild"));
+            }
+            routeQuery = INVITATION_CAPABILITY;
+            DestinationConnection.Admitted admitted = gameV3.connect(selected);
+            adoptV3(admitted);
+            return admitted.socket;
+        }
+        if (selected.publicEntry.isEmpty()) {
+            throw new IOException(Localized.message("invitation.incompatibleBuild"));
+        }
+        routeQuery = INVITATION_CAPABILITY;
+        ArenaGameConnection.Admitted admitted = gameV2.connectLobby(
+                selected.publicEntry, selected.host, selected.port);
+        adoptV2(admitted);
+        return admitted.socket;
+    }
+
+    private void adoptNormal(Socket socket) {
+        currentSocket = socket;
+        currentV2 = null;
+        currentV3 = null;
+        registered = false;
+    }
+
+    private void adoptV2(ArenaGameConnection.Admitted admitted) {
+        currentSocket = admitted.socket;
+        currentV2 = admitted;
+        currentV3 = null;
+        registered = false;
+    }
+
+    private void adoptV3(DestinationConnection.Admitted admitted) {
+        currentSocket = admitted.socket;
+        currentV3 = admitted;
+        currentV2 = null;
+        registered = false;
     }
 
     @Override
@@ -141,30 +219,46 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
     @Override
     public synchronized Socket transfer(Socket source, String host, int port) throws IOException {
         checkPrevious(source);
-        return admit(game.transfer(current, host, port));
+        SessionInvitationState.clear();
+        if (currentV3 != null) {
+            DestinationConnection.Admitted admitted = gameV3.transfer(currentV3, host, port);
+            adoptV3(admitted);
+            return admitted.socket;
+        }
+        if (currentV2 != null) {
+            ArenaGameConnection.Admitted admitted = gameV2.transfer(currentV2, host, port);
+            adoptV2(admitted);
+            return admitted.socket;
+        }
+        throw new IOException(Localized.message("invitation.unavailable"));
     }
 
     @Override
     public synchronized Socket reconnect(Socket source) throws IOException {
         checkPrevious(source);
-        return admit(game.reconnect(current));
+        SessionInvitationState.clear();
+        if (currentV3 != null) {
+            DestinationConnection.Admitted admitted = gameV3.reconnect(currentV3);
+            adoptV3(admitted);
+            return admitted.socket;
+        }
+        if (currentV2 != null) {
+            ArenaGameConnection.Admitted admitted = gameV2.reconnect(currentV2);
+            adoptV2(admitted);
+            return admitted.socket;
+        }
+        throw new IOException(Localized.message("invitation.unavailable"));
     }
 
     private void checkPrevious(Socket source) throws IOException {
-        if (!canTransfer() || current == null || current.socket != source || !registered) {
-            throw new IOException("Gyllir connection is no longer current");
+        if (!canTransfer() || currentSocket == null || currentSocket != source || !registered) {
+            throw new IOException(Localized.message("invitation.unavailable"));
         }
-    }
-
-    private Socket admit(ArenaGameConnection.Admitted next) {
-        current = next;
-        registered = false;
-        return next.socket;
     }
 
     @Override
     public synchronized boolean registerIdentity(Socket socket, String identity) {
-        if (current == null || current.socket != socket || registered || !identity.matches("[0-9A-Fa-f]{64}")) {
+        if (currentSocket == null || currentSocket != socket || registered || !identity.matches("[0-9A-Fa-f]{64}")) {
             return false;
         }
         registered = true;
@@ -173,6 +267,6 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
 
     @Override
     public String connectionFailure() {
-        return "Gyllir connection failed. Refresh the lobby list and try again.";
+        return Localized.message("invitation.verificationFailed");
     }
 }

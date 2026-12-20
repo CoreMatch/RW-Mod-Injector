@@ -139,6 +139,13 @@ public final class Json {
         throw new IllegalArgumentException("expected JSON number, got " + typeName(v));
     }
 
+    public static boolean asBoolean(Object v) {
+        if (v instanceof Boolean) {
+            return (Boolean) v;
+        }
+        throw new IllegalArgumentException("expected JSON boolean, got " + typeName(v));
+    }
+
     private static String typeName(Object v) {
         return v == null ? "null" : v.getClass().getSimpleName();
     }

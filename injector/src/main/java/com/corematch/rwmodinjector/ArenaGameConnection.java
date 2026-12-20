@@ -60,6 +60,10 @@ final class ArenaGameConnection {
         return negotiate(new InetSocketAddress(row.host, row.port), row.id, row.host, row.port, null);
     }
 
+    Admitted connectLobby(String lobbyId, String host, int port) throws IOException {
+        return negotiate(new InetSocketAddress(host, port), lobbyId, host, port, null);
+    }
+
     /** The native adapter must only call this for a reconnect from the current admitted socket. */
     Admitted transfer(Admitted current, String host, int port) throws IOException {
         if (current == null || !current.host.equals(host) || !current.transferPorts.contains(port)

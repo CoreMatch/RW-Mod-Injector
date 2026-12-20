@@ -415,7 +415,7 @@ public final class RwPreferences {
         }
         ClassLoader loader = RwPreferences.class.getClassLoader();
         PreferencesTransformer transformer = new PreferencesTransformer(loader);
-        instrumentation.addTransformer(transformer, false);
+        instrumentation.addTransformer(transformer, true);
         try {
             verifyGameHooks(loader);
         } catch (IOException | RuntimeException e) {

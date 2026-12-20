@@ -144,15 +144,19 @@ public final class LaunchChannel {
             throw new IOException("invalid launch channel envelope");
         }
         if (game) {
-            validateGameMessage(frame, (String) type);
+            validateGameMessage(frame, (String) type, expectedVersion);
         } else {
             validateMessage(frame, (String) type);
         }
     }
 
-    private static void validateGameMessage(Map<String, Object> frame, String type) throws IOException {
+    private static void validateGameMessage(Map<String, Object> frame, String type, long version) throws IOException {
         switch (type) {
             case "hello":
+                if (version == 3) {
+                    requireV3Hello(frame);
+                    break;
+                }
                 requireGameFields(frame, frame.containsKey("previous_attempt_id")
                         ? new String[] {"lobby_id", "host", "port", "previous_attempt_id"}
                         : new String[] {"lobby_id", "host", "port"});
@@ -197,6 +201,51 @@ public final class LaunchChannel {
         if (frame.size() != fields.length + 2 || !frame.keySet().containsAll(Arrays.asList(fields))) {
             throw new IOException("invalid game control message fields");
         }
+    }
+
+    private static void requireV3Hello(Map<String, Object> frame) throws IOException {
+        boolean selection = frame.containsKey("selection");
+        boolean transfer = frame.containsKey("transfer_reference");
+        boolean previous = frame.containsKey("previous_attempt_id");
+        if ((selection && (transfer || previous)) || (!selection && !(transfer && previous))
+                || (!selection && previous && !transfer)) {
+            throw new IOException("invalid v3 hello authorization");
+        }
+        Set<String> allowed = new HashSet<String>(Arrays.asList("v", "type", "host", "port", "public_entry_id"));
+        if (selection) {
+            allowed.add("selection");
+        } else {
+            allowed.add("transfer_reference");
+            allowed.add("previous_attempt_id");
+        }
+        if (frame.size() != allowed.size() || !frame.keySet().containsAll(allowed)) {
+            throw new IOException("invalid v3 hello fields");
+        }
+        requireHost(frame.get("host"));
+        requirePort(frame.get("port"));
+        Object entry = frame.get("public_entry_id");
+        if (!(entry instanceof String) || !validOpaqueText((String) entry, 64)) {
+            throw new IOException("invalid v3 public entry");
+        }
+        if (selection) {
+            requireOpaque(frame, "selection");
+        } else {
+            requireOpaque(frame, "transfer_reference");
+            requireOpaque(frame, "previous_attempt_id");
+        }
+    }
+
+    static boolean validOpaqueText(String value, int limit) {
+        if (value == null || value.isEmpty() || value.length() > limit) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x21 || c > 0x7e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void validateMessage(Map<String, Object> frame, String type) throws IOException {

@@ -72,6 +72,10 @@ public final class NativeLobbyJoin {
         default boolean registerIdentity(Socket socket, String identity) {
             return true;
         }
+
+        default String routeQuery() {
+            return null;
+        }
     }
 
     private final Connector connector;
@@ -125,17 +129,29 @@ public final class NativeLobbyJoin {
         }
         ClassLoader loader = NativeLobbyJoin.class.getClassLoader();
         JoinHook hook = new JoinHook(loader);
-        inst.addTransformer(hook);
+        inst.addTransformer(hook, true);
         try {
-            load(ROOT, loader);
-            load(NETWORK + "an", loader);
-            load(NETWORK + "ad", loader);
+            Class<?> root = load(ROOT, loader);
+            Class<?> worker = load(NETWORK + "an", loader);
+            Class<?> network = load(NETWORK + "ad", loader);
+            if (!hook.popup || !hook.worker || !hook.reconnect || !hook.manualReconnect || !hook.register) {
+                for (Class<?> target : new Class<?>[]{root, worker, network}) {
+                    if (inst.isModifiableClass(target)) {
+                        try {
+                            inst.retransformClasses(target);
+                        } catch (java.lang.instrument.UnmodifiableClassException e) {
+                            throw new IOException("Arena join hook class is not modifiable", e);
+                        }
+                    }
+                }
+            }
             if (!hook.popup || !hook.worker || !hook.reconnect || !hook.manualReconnect || !hook.register) {
                 throw new IOException("Arena join hook unavailable for this game build");
             }
             active = new NativeLobbyJoin(loader, connector);
-        } finally {
+        } catch (IOException | RuntimeException e) {
             inst.removeTransformer(hook);
+            throw e;
         }
     }
 
@@ -163,14 +179,17 @@ public final class NativeLobbyJoin {
                     try {
                         Object network = adapter.gameNetwork.get(l.B());
                         Socket socket = adapter.connector.connectCode(code);
-                        adapter.routeSelector.set(network, null);
+                        adapter.routeSelector.set(network, adapter.connector.routeQuery());
                         return socket;
                     } catch (IOException e) {
-                        throw new IOException("Gyllir lobby code is unavailable. Check the code and try again.");
+                        throw new IOException(Localized.message("invitation.unavailable"));
                     }
                 }
+                if (looksLikeMalformedCode(address)) {
+                    throw new IOException(Localized.message("invitation.unavailable"));
+                }
                 if (stockLookup(address)) {
-                    throw new IOException("Enter a Gyllir lobby code or a server address.");
+                    throw new IOException(Localized.message("invitation.unavailable"));
                 }
             }
             return (Socket) adapter.stockConnect.invokeExact(address, udp);
@@ -182,7 +201,7 @@ public final class NativeLobbyJoin {
                 throw new IOException("Arena retry is no longer current");
             }
             Socket socket = retry.dial.connect();
-            adapter.routeSelector.set(network, null);
+            adapter.routeSelector.set(network, adapter.connector.routeQuery());
             return socket;
         }
         Confirmation confirmation = adapter.pending.get();
@@ -198,12 +217,12 @@ public final class NativeLobbyJoin {
         if (confirmation == null || (udp && !confirmation.selection.row.normal) || !confirmation.address.equals(address)
                 || !adapter.pending.compareAndSet(confirmation, null)
                 || !confirmation.selection.isCurrent(adapter.connector.revalidatesExpiredSelection())) {
-            throw new IOException("Arena lobby selection expired. Refresh and try again.");
+            throw new IOException(Localized.message("invitation.unavailable"));
         }
         try {
             Object network = adapter.gameNetwork.get(l.B());
             Socket socket = adapter.connector.connect(confirmation.selection.snapshot, confirmation.selection.row);
-            adapter.routeSelector.set(network, null);
+            adapter.routeSelector.set(network, adapter.connector.routeQuery());
             return socket;
         } catch (IOException e) {
             throw new IOException(adapter.connector.connectionFailure());
@@ -238,6 +257,14 @@ public final class NativeLobbyJoin {
     static String lobbyCode(String address) {
         String trimmed = trimCodeWhitespace(address);
         return trimmed.matches("[A-Za-z][0-9]{4}") ? trimmed.toUpperCase(Locale.ROOT) : null;
+    }
+
+    static boolean looksLikeMalformedCode(String address) {
+        if (address == null) {
+            return false;
+        }
+        String trimmed = trimCodeWhitespace(address);
+        return trimmed.matches("[A-Za-z][0-9]{1,4}") || trimmed.matches("[0-9]{2,5}");
     }
 
     private static String trimCodeWhitespace(String address) {
@@ -277,7 +304,11 @@ public final class NativeLobbyJoin {
     }
 
     static Socket connectNormal(LobbySnapshot.Row row) throws IOException {
-        String address = row.host + ":" + row.port;
+        return connectNormal(row.host, row.port);
+    }
+
+    static Socket connectNormal(String host, int port) throws IOException {
+        String address = host + ":" + port;
         try {
             // The published game ingress is TCP, regardless of the local UDP preference.
             return (Socket) active.stockConnect.invokeExact(address, true);
@@ -391,6 +422,7 @@ public final class NativeLobbyJoin {
             }
         }
         adapter.stockSend.invokeExact(network, connection, packet);
+        adapter.routeSelector.set(network, null);
     }
 
     static String registrationIdentity(byte[] body) throws IOException {
@@ -428,7 +460,7 @@ public final class NativeLobbyJoin {
             routeSelector.set(redirect.network, target.selector);
             return socket;
         } catch (IOException e) {
-            throw new IOException("Arena transfer failed. Return to the lobby list.");
+            throw new IOException("Arena transfer failed. " + Localized.message("invitation.recovery"));
         }
     }
 
