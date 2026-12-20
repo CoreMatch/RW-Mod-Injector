@@ -535,6 +535,31 @@ public final class SelfTest {
             check(java.nio.file.Files.exists(installation.resolve(
                     ".armorial-rw/profiles/gyllir.test/" + profileId + "/preferences.previous.ini")),
                     "replacement keeps a recoverable last good file");
+
+            String otherProfile = "fedcba9876543210fedcba9876543210";
+            byte[] plain = "[settings]\nautosaving:false\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.nio.file.Files.write(original, plain);
+            RwPreferences.prepareAt(installation, "gyllir.test", otherProfile, "Player");
+            RwPreferences.release();
+            RwPreferences.Document inserted = RwPreferences.parse(java.nio.file.Files.readAllBytes(
+                    installation.resolve(".armorial-rw/profiles/gyllir.test/" + otherProfile + "/preferences.ini")));
+            check("Player".equals(inserted.playerName)
+                    && "fedcba98-7654-3210-fedc-ba9876543210".equals(inserted.clientId),
+                    "missing identity values are inserted");
+            check(java.util.Arrays.equals(plain, java.nio.file.Files.readAllBytes(original)),
+                    "insertion leaves Original untouched");
+
+            String duplicateProfile = "00112233445566778899aabbccddeeff";
+            java.nio.file.Files.write(original, ("[settings]\nlastNetworkPlayerName:A\nlastNetworkPlayerName:B\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try {
+                RwPreferences.prepareAt(installation, "gyllir.test", duplicateProfile, "Player");
+                check(false, "duplicate identity entries must be rejected");
+            } catch (IOException expected) {
+                check(true, "duplicate identity entries must be rejected");
+            } finally {
+                RwPreferences.release();
+            }
         } catch (IOException e) {
             check(false, "preferences isolation self-test: " + e);
         } finally {

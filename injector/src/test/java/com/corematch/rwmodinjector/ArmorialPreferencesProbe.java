@@ -98,6 +98,11 @@ public final class ArmorialPreferencesProbe {
             network.getClass().getMethod("Z").invoke(network);
             check(PROFILE_UUID.equals(field(settings, "networkClientId")),
                     "stale machine key rotated the selected client UUID");
+            String enforced = (String) network.getClass().getMethod("a", String.class)
+                    .invoke(network, "Hacked");
+            check(PROFILE_NAME.equals(enforced), "registration name enforcement failed");
+            check(PROFILE_NAME.equals(field(settings, "lastNetworkPlayerName")),
+                    "registration save changed the player name");
 
             Object root = ui.getClass().getMethod("getRoot").invoke(ui);
             Class<?> rootClass = Class.forName(ROOT, false, loader);
