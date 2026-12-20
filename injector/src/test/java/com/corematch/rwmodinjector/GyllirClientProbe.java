@@ -118,7 +118,17 @@ public final class GyllirClientProbe {
             writeLog();
             Thread.sleep(holdSeconds * 1000L);
             // A final snapshot after the hold reports disconnect or roster changes.
-            record("final.socketClosed", ((Socket) field(game, "bX").getClass().getField("bv").get(field(game, "bX"))).isClosed());
+            Socket held = (Socket) field(game, "bX").getClass().getField("bv").get(field(game, "bX"));
+            record("final.socketClosed", held != null && held.isClosed());
+            record("final.players", roster());
+            onUi(ui, () -> {
+                try {
+                    ElementDocument popup = ui.getRoot().getAlertOrPopup();
+                    record("final.popup", popup == null ? "" : popup.getInnerRML().replace('\n', ' '));
+                } catch (Throwable ignored) {
+                    // Popup inspection is optional.
+                }
+            });
             finish("CONNECTED");
         } catch (Throwable failure) {
             record("error", failure.toString());
@@ -239,29 +249,10 @@ public final class GyllirClientProbe {
         // Wait for the waiting-room roster (one human at minimum).
         deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
         Object network = field(game, "bX");
-        Class<?> playerClass = Class.forName("com.corrodinggames.rts.game.n");
-        Method allPlayers = playerClass.getMethod("a", boolean.class);
-        Method ping = playerClass.getMethod("z");
-        Method hostOnly = playerClass.getMethod("b");
-        Field nameField = playerClass.getField("v");
         boolean seen = false;
         long settledUntil = 0;
         while (System.nanoTime() < deadline) {
-            ArrayList<?> list = (ArrayList<?>) allPlayers.invoke(null, true);
-            StringBuilder names = new StringBuilder();
-            if (list != null) {
-                for (Object player : list) {
-                    if (player == null) {
-                        continue;
-                    }
-                    if (names.length() > 0) {
-                        names.append("; ");
-                    }
-                    names.append(nameField.get(player)).append("|ping=").append(ping.invoke(player))
-                            .append("|hostOnly=").append(hostOnly.invoke(player));
-                }
-            }
-            String current = names.toString();
+            String current = roster();
             if (!current.isEmpty()) {
                 if (!seen) {
                     seen = true;
@@ -295,6 +286,29 @@ public final class GyllirClientProbe {
             record("info.html", info == null ? "" : info.getInnerRML().replace('\n', ' '));
         });
         return out;
+    }
+
+    private static String roster() throws Exception {
+        Class<?> playerClass = Class.forName("com.corrodinggames.rts.game.n");
+        Method allPlayers = playerClass.getMethod("a", boolean.class);
+        Method ping = playerClass.getMethod("z");
+        Method hostOnly = playerClass.getMethod("b");
+        Field nameField = playerClass.getField("v");
+        ArrayList<?> list = (ArrayList<?>) allPlayers.invoke(null, true);
+        StringBuilder names = new StringBuilder();
+        if (list != null) {
+            for (Object player : list) {
+                if (player == null) {
+                    continue;
+                }
+                if (names.length() > 0) {
+                    names.append("; ");
+                }
+                names.append(nameField.get(player)).append("|ping=").append(ping.invoke(player))
+                        .append("|hostOnly=").append(hostOnly.invoke(player));
+            }
+        }
+        return names.toString();
     }
 
     private static void recordPopup(ScriptEngine ui) throws Exception {
