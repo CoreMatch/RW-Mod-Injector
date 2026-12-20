@@ -29,8 +29,8 @@ final class OfficialServices {
             "a(Ljava/util/List;I)Ljava/io/BufferedReader;",
             "a(Ljava/util/List;Z[Ljava/lang/String;IZ)Ljava/io/BufferedReader;",
             "a(Ljava/util/List;Ljava/lang/String;Z)Lcom/corrodinggames/rts/gameFramework/j/t;",
-            "b(Ljava/lang/String;)Lcom/corrodinggames/rts/gameFramework/j/g;",
-            "c(Ljava/lang/String;)Lcom/corrodinggames/rts/gameFramework/j/g;",
+            // b(String)/c(String) are local server-row lookups used by the Join
+            // confirmation UI; blocking them breaks every list join.
             "a()V",
             "a(Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)V",
             "b(Ljava/util/List;)V",

@@ -61,7 +61,8 @@ public final class GyllirClientProbe {
             }
             if ("row".equals(action)) {
                 onUi(ui, () -> {
-                    Element list = ui.getRoot().getElementById("serverListData");
+                    Root root = ui.getRoot();
+                    Element list = root.getElementById("serverListData");
                     Element target = null;
                     for (Object item : list.findElementsByClassName("realServerRow")) {
                         Element row = (Element) item;
@@ -71,6 +72,7 @@ public final class GyllirClientProbe {
                         }
                     }
                     check(target != null, "no directory row matched " + label);
+                    record("join.onclick", target.getAttribute("onclick"));
                     ui.processScript(target.getAttribute("onclick"));
                 });
                 ElementDocument dialog = awaitPopup(ui, "joinServerWithId", 8);
@@ -117,8 +119,15 @@ public final class GyllirClientProbe {
     private static ScriptEngine awaitUi() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
         ScriptEngine ui;
-        while ((ui = ScriptEngine.getInstance()) == null || ui.getRoot() == null
-                || ui.getRoot().getElementById("multiplayerButton") == null) {
+        while ((ui = ScriptEngine.getInstance()) == null) {
+            if (System.nanoTime() > deadline) {
+                throw new IOException("game menu did not become ready");
+            }
+            Thread.sleep(100);
+        }
+        final ScriptEngine engine = ui;
+        while (!Boolean.TRUE.equals(onUiValue(engine, () -> engine.getRoot() != null
+                && engine.getRoot().getElementById("multiplayerButton") != null))) {
             if (System.nanoTime() > deadline) {
                 throw new IOException("game menu did not become ready");
             }
@@ -159,14 +168,13 @@ public final class GyllirClientProbe {
 
     private static ElementDocument awaitPopup(ScriptEngine ui, String contains, int seconds) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
-        AtomicReference<String> html = new AtomicReference<String>();
         while (System.nanoTime() < deadline) {
-            ElementDocument popup = ui.getRoot().getAlertOrPopup();
-            if (popup != null) {
-                html.set(popup.getInnerRML());
-                if (html.get().contains(contains)) {
-                    return popup;
-                }
+            Boolean found = onUiValue(ui, () -> {
+                ElementDocument popup = ui.getRoot().getAlertOrPopup();
+                return popup != null && popup.getInnerRML().contains(contains);
+            });
+            if (Boolean.TRUE.equals(found)) {
+                return onUiValue(ui, () -> ui.getRoot().getAlertOrPopup());
             }
             Thread.sleep(100);
         }
@@ -190,9 +198,12 @@ public final class GyllirClientProbe {
             if (socket != null && !socket.isClosed()) {
                 break;
             }
-            ElementDocument popup = ui.getRoot().getAlertOrPopup();
-            if (popup != null && popup.getInnerRML().length() > 0) {
-                popupError.set(popup.getInnerRML().replace('\n', ' '));
+            String popupHtml = onUiValue(ui, () -> {
+                ElementDocument popup = ui.getRoot().getAlertOrPopup();
+                return popup == null ? "" : popup.getInnerRML();
+            });
+            if (popupHtml != null && !popupHtml.isEmpty()) {
+                popupError.set(popupHtml.replace('\n', ' '));
             }
             Thread.sleep(150);
         }
@@ -210,10 +221,12 @@ public final class GyllirClientProbe {
         Method ping = playerClass.getMethod("z");
         Method hostOnly = playerClass.getMethod("b");
         Field nameField = playerClass.getField("v");
+        boolean seen = false;
+        long settledUntil = 0;
         while (System.nanoTime() < deadline) {
             ArrayList<?> list = (ArrayList<?>) allPlayers.invoke(null, true);
-            if (list != null && !list.isEmpty()) {
-                StringBuilder names = new StringBuilder();
+            StringBuilder names = new StringBuilder();
+            if (list != null) {
                 for (Object player : list) {
                     if (player == null) {
                         continue;
@@ -224,7 +237,18 @@ public final class GyllirClientProbe {
                     names.append(nameField.get(player)).append("|ping=").append(ping.invoke(player))
                             .append("|hostOnly=").append(hostOnly.invoke(player));
                 }
-                out.players = names.toString();
+            }
+            String current = names.toString();
+            if (!current.isEmpty()) {
+                if (!seen) {
+                    seen = true;
+                    settledUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+                }
+                if (!current.equals(out.players)) {
+                    out.players = out.players.isEmpty() ? current : out.players + " || " + current;
+                }
+            }
+            if (seen && System.nanoTime() >= settledUntil) {
                 break;
             }
             Thread.sleep(150);
@@ -259,6 +283,32 @@ public final class GyllirClientProbe {
 
     private interface UiAction {
         void run() throws Exception;
+    }
+
+    private interface UiCall<T> {
+        T call() throws Exception;
+    }
+
+    private static <T> T onUiValue(ScriptEngine ui, UiCall<T> call) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<T> value = new AtomicReference<T>();
+        AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
+        ui.addRunnableToQueue(() -> {
+            try {
+                value.set(call.call());
+            } catch (Throwable error) {
+                failure.set(error);
+            } finally {
+                done.countDown();
+            }
+        });
+        if (!done.await(15, TimeUnit.SECONDS)) {
+            throw new IOException("UI read timed out");
+        }
+        if (failure.get() != null) {
+            throw new IOException(failure.get());
+        }
+        return value.get();
     }
 
     private static void onUi(ScriptEngine ui, UiAction action) throws Exception {
