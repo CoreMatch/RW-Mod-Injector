@@ -311,7 +311,8 @@ public final class GyllirClientProbe {
             if (info == null) {
                 return "";
             }
-            return "e=" + field(info, "e") + " i=" + field(info, "i") + " j=" + field(info, "j")
+            return "G=" + field(network, "G") + " H=" + field(network, "H")
+                    + " e=" + field(info, "e") + " i=" + field(info, "i") + " j=" + field(info, "j")
                     + " k=" + field(info, "k") + " l=" + field(info, "l") + " m=" + field(info, "m")
                     + " n=" + field(info, "n") + " o=" + field(info, "o") + " p=" + field(info, "p")
                     + " q=" + field(info, "q");
