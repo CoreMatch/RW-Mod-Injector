@@ -143,6 +143,21 @@ public final class GyllirClientProbe {
                 } catch (Throwable ignored) {
                     // Popup inspection is optional.
                 }
+                try {
+                    Root root = ui.getRoot();
+                    if (root.multiplayer != null) {
+                        root.multiplayer.refreshUI();
+                        Field rocketField = findField(root.multiplayer.getClass(), "libRocket");
+                        rocketField.setAccessible(true);
+                        Object rocket = rocketField.get(root.multiplayer);
+                        Element info = rocket == null ? null
+                                : (Element) rocket.getClass().getMethod("getActiveElementById", String.class)
+                                        .invoke(rocket, "infoDiv");
+                        record("final.info.html", info == null ? "" : info.getInnerRML().replace('\n', ' '));
+                    }
+                } catch (Throwable ignored) {
+                    // Info-panel inspection is optional.
+                }
             });
             finish("CONNECTED");
         } catch (Throwable failure) {
