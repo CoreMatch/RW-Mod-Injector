@@ -49,8 +49,8 @@ final class ArmorialRuntime implements NativeLobbyJoin.Connector {
         ArmorialRuntime runtime = new ArmorialRuntime(authority, credential, validated.expiresAt);
         try {
             ProfileNames.require(validated.profileName);
-            RwPreferences.prepare(validated.issuer, validated.profileId, validated.profileName);
             RwPreferences.installHooks(instrumentation);
+            RwPreferences.prepare(validated.issuer, validated.profileId, validated.profileName);
         } catch (IOException | RuntimeException e) {
             RwPreferences.release();
             throw e;
