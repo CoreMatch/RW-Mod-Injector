@@ -28,6 +28,7 @@ public final class GyllirClientProbe {
     private static String prompt = "";
     private static String snapshotFile = "";
     private static String chat = "";
+    private static int chatDelay = 0;
 
     public static void premain(String args, Instrumentation instrumentation) {
         resultFile = System.getProperty("gyllir.probe.result", "/tmp/gyllir-probe.txt");
@@ -35,6 +36,7 @@ public final class GyllirClientProbe {
         prompt = System.getProperty("gyllir.probe.prompt", "");
         snapshotFile = System.getProperty("gyllir.probe.snapshot", "");
         chat = System.getProperty("gyllir.probe.chat", "");
+        chatDelay = Integer.getInteger("gyllir.probe.chatDelay", 0);
         Thread driver = new Thread(GyllirClientProbe::run, "gyllir-client-probe");
         driver.setDaemon(true);
         driver.start();
@@ -127,6 +129,9 @@ public final class GyllirClientProbe {
                 record("prompt.sent", prompt);
             }
             if (!chat.isEmpty()) {
+                if (chatDelay > 0) {
+                    Thread.sleep(chatDelay * 1000L);
+                }
                 String[] commands = chat.split("\\|");
                 for (String command : commands) {
                     if (command.isEmpty()) {
