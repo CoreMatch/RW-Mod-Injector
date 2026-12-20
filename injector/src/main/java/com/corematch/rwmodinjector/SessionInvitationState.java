@@ -18,7 +18,7 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 /** Client state machine and native upper-right line for session_invitation_state_v1. */
-final class SessionInvitationState {
+public final class SessionInvitationState {
     private static final int PACKET_TYPE = 3998;
     private static final int MAX_BYTES = 1024;
     private static final Pattern DESTINATION = Pattern.compile("^[A-Z2-7]{26}$");
@@ -391,7 +391,10 @@ final class SessionInvitationState {
                             super.visitJumpInsn(Opcodes.IFEQ, keep);
                             super.visitInsn(Opcodes.RETURN);
                             super.visitLabel(keep);
-                            super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+                            // The reader expands frames, so the inserted target uses F_NEW as well.
+                            super.visitFrame(Opcodes.F_NEW, 2,
+                                    new Object[]{NETWORK_CLASS.replace('.', '/'),
+                                            "com/corrodinggames/rts/gameFramework/j/au"}, 0, null);
                         }
                     };
                 }
