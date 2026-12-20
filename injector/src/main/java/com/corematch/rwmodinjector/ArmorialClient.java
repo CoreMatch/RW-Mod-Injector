@@ -264,7 +264,7 @@ final class ArmorialClient {
 
     private Map<String, Object> request(String route, LaunchCredential credential, Map<String, Object> input,
                                        int limit) throws IOException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         HttpsURLConnection connection = (HttpsURLConnection) apiRoot.resolve(route).toURL().openConnection(Proxy.NO_PROXY);
         try {
             connection.setInstanceFollowRedirects(false);
